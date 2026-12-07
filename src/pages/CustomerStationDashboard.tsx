@@ -573,7 +573,7 @@ export default function CustomerStationDashboard({
             <Truck className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="mt-2 text-2xl font-black font-mono text-emerald-400">{totals.count}</div>
-          <p className="text-[10px] text-theme-text-muted mt-1">records for this station</p>
+          <p className="text-[10px] text-theme-text-muted">records</p>
         </div>
         <div className="glass-panel rounded-xl p-4 border border-sky-500/30 bg-sky-500/[0.03]">
           <div className="flex justify-between items-start">
@@ -655,7 +655,7 @@ export default function CustomerStationDashboard({
         <div className="flex justify-between items-center mb-4 flex-wrap gap-2">
           <div>
             <h3 className="text-sm font-black text-theme-text tracking-tight">Deliveries Trend</h3>
-            <p className="text-[11px] text-theme-text-muted">Quantity delivered (bars) and billed amount (line) per day</p>
+            <p className="text-[10px] text-theme-text-muted">Bars: quantity | Line: billed amount</p>
           </div>
           <span className="text-[10px] font-bold text-theme-text-muted bg-white/[0.03] border border-theme-border px-2.5 py-1 rounded-lg">
             Avg Rate: {rateLabel}/L
@@ -714,9 +714,9 @@ export default function CustomerStationDashboard({
       <div className="glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-theme-border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div>
-            <h3 className="text-sm font-black text-theme-text tracking-tight">Station Delivery Ledger</h3>
-            <p className="text-[11px] text-theme-text-muted">
-              Date · Description · Product · Quantity · Margin · Amount — {filteredRows.length} record{filteredRows.length === 1 ? '' : 's'}
+            <h3 className="text-sm font-black text-theme-text tracking-tight">Deliveries Ledger</h3>
+            <p className="text-[10px] text-theme-text-muted">
+              {filteredRows.length} record{filteredRows.length !== 1 ? 's' : ''} — Date · Description · Product · Qty · Margin · Amount
             </p>
           </div>
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -752,7 +752,7 @@ export default function CustomerStationDashboard({
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-text-muted" />
               <input
                 type="text"
-                placeholder="Search product or date..."
+                placeholder="Filter..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500 placeholder:text-theme-text-muted"
@@ -776,8 +776,8 @@ export default function CustomerStationDashboard({
             <tbody className="divide-y divide-theme-border text-sm font-medium">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-theme-text-muted text-sm">
-                    No deliveries recorded for {station.name} yet.
+                  <td colSpan={6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    No deliveries yet
                   </td>
                 </tr>
               ) : (
@@ -822,7 +822,7 @@ export default function CustomerStationDashboard({
               <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
                 <tr>
                   <td colSpan={3} className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted">
-                    Totals
+                    Summary
                   </td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
                     {filteredRows.reduce((s, r) => s + r.litres, 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
@@ -853,8 +853,8 @@ export default function CustomerStationDashboard({
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {fleetRows.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-theme-text-muted text-sm">
-                      No fleet fuelling recorded at {station.name} yet.
+                    <td colSpan={5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                      No fleet fuelling yet
                     </td>
                   </tr>
                 ) : (
@@ -883,7 +883,7 @@ export default function CustomerStationDashboard({
                 <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
                   <tr>
                     <td colSpan={3} className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted">
-                      Fleet totals
+                      Fleet
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
                       {totals.fleetLitres.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -903,7 +903,7 @@ export default function CustomerStationDashboard({
         <ExportFormatDialog
           isOpen={exportDialogOpen}
           onClose={() => setExportDialogOpen(false)}
-          title="Export Station Report"
+          title="Export Report"
           filename={exportData?.filename || 'station-report'}
           onExport={handleExport}
         />
