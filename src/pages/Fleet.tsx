@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../lib/auth';
-import { useFleetExpenses, createFleetExpense, deleteFleetExpense, updateFleetExpense, useTrucks } from '../lib/db';
+import { useFleetExpenses, createFleetExpense, deleteFleetExpense, updateFleetExpense, useTrucks, useCustomerStations } from '../lib/db';
 import { formatCurrency, getStationColor } from '../lib/utils';
 import { format } from 'date-fns';
 import { Plus, Trash2, Download, Bot, Pencil, Truck, Paperclip, Copy, Check } from 'lucide-react';
@@ -10,11 +10,13 @@ import AIInputModal from '../components/AIInputModal';
 import { FleetExpense } from '../types';
 import { ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { QuickAddTruckModal, QuickAddStationModal } from '../components/QuickAddModal';
 import ReceiptProofUploader from '../components/ReceiptProofUploader';
 import ReceiptProofModal, { ReceiptProofData } from '../components/ReceiptProofModal';
 
 import { useStations } from '../lib/operationsDb';
+import { stationKey } from '../lib/stationSeed';
 
 const FALLBACK_REGISTRATIONS = ['KDE 179Y', 'KDL 019S', 'KCY 842Y', 'KCF 119R', 'KDW 028Y'];
 const FALLBACK_STATIONS = ['Loruk - Ndalu', 'Loruk - Junction', 'Gel - Bungoma', 'Bendera', 'Gel - Kapenguria', 'Kengas', 'Luqman'];
@@ -59,46 +61,60 @@ export default function Fleet({
   }, [CAR_REGISTRATIONS, carReg]);
 
   const { stations } = useStations();
+  const { stations: customerStations } = useCustomerStations();
   const STATION_OPTIONS = useMemo(() => {
     const activeStations = stations.filter(s => s.status === 'active');
-    
+
     const formatLabel = (label: string) => {
-      let l = (label || '').replace(/^T\/A\s+/i, '').trim();
-      if (l.toLowerCase() === 'gel kapenguria') return 'Gel - Kapenguria';
-      if (l.toLowerCase() === 'gel bungoma') return 'Gel - Bungoma';
-      if (l.toLowerCase() === 'loruk ndalu') return 'Loruk - Ndalu';
-      if (l.toLowerCase() === 'loruk junction') return 'Loruk - Junction';
-      return l;
+      const cleaned = (label || '').replace(/^T\/A\s+/i, '').trim();
+      const normalised = cleaned
+        .toLowerCase()
+        .replace(/\s*-\s*/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (normalised === 'gel kapenguria') return 'Gel - Kapenguria';
+      if (normalised === 'gel bungoma') return 'Gel - Bungoma';
+      if (normalised === 'loruk ndalu' || normalised === 'ndalu' || normalised === 'ndalu station') {
+        return 'Loruk - Ndalu';
+      }
+      if (normalised === 'loruk junction' || normalised === 'junction' || normalised === 'junction station') {
+        return 'Loruk - Junction';
+      }
+      return cleaned;
     };
 
+    // De-duplicate aliases as well as exact labels so a station is never
+    // offered twice (BSS/Bendera, Tartar/Tartar Global, etc.).
     const seen = new Set<string>();
     const options: { value: string; label: string }[] = [];
 
     const addOption = (rawName: string) => {
       if (!rawName) return;
       const formatted = formatLabel(rawName);
-      if (formatted && !seen.has(formatted)) {
-        seen.add(formatted);
+      const key = stationKey(formatted);
+      if (formatted && key && !seen.has(key)) {
+        seen.add(key);
         options.push({ value: formatted, label: formatted });
       }
     };
 
-    activeStations.forEach(s => {
-      addOption(s.tradingAs || s.name);
-    });
+    // Use the station's own name — tradingAs can be the generic company name
+    // for several stations, which used to collapse them into one option.
+    activeStations.forEach(s => addOption(s.name || s.tradingAs || ''));
+
+    // Trucks also fuel at customer stations, so those are valid choices too.
+    customerStations.forEach(s => addOption(s.name));
 
     if (options.length === 0) {
       FALLBACK_STATIONS.forEach(s => addOption(s));
     }
 
     expenses.forEach(e => {
-      if (e.station) {
-        addOption(e.station);
-      }
+      if (e.station) addOption(e.station);
     });
 
     return options;
-  }, [stations, expenses]);
+  }, [stations, customerStations, expenses]);
 
   const STATIONS = useMemo(() => STATION_OPTIONS.map(o => o.value), [STATION_OPTIONS]);
 
@@ -188,20 +204,13 @@ export default function Fleet({
   };
   
   const [deleteDialog, setDeleteDialog] = useState<{isOpen: boolean, id: string | null}>({ isOpen: false, id: null });
-  const lastActivity = useMemo(() => {
-    const map = new Map<string, number>();
-    expenses.forEach(e => {
-      if (!map.has(e.carRegistration) || e.date > map.get(e.carRegistration)!) {
-        map.set(e.carRegistration, e.date);
-      }
-    });
-    return map;
-  }, [expenses]);
 
   const [isDeleting, setIsDeleting] = useState(false);
   const [selectedCar, setSelectedCar] = useState<string>('all');
   const [selectedStation, setSelectedStation] = useState<string>('all');
   const [selectedProduct, setSelectedProduct] = useState<string>('all');
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   // const [showAIModal, setShowAIModal] = useState(false); // Commented out to reduce complexity if unused
@@ -268,7 +277,7 @@ export default function Fleet({
   const filteredExpenses = useMemo(() => {
     let result = expenses;
     if (selectedCar !== 'all') result = result.filter(e => e.carRegistration === selectedCar);
-    if (selectedStation !== 'all') result = result.filter(e => e.station === selectedStation);
+    if (selectedStation !== 'all') result = result.filter(e => stationKey(e.station) === stationKey(selectedStation));
     if (selectedProduct !== 'all') {
       const target = selectedProduct.toLowerCase().trim();
       result = result.filter(e => {
@@ -293,6 +302,41 @@ export default function Fleet({
     }, [] as { carRegistration: string; Amount: number }[])
     .sort((a, b) => b.Amount - a.Amount);
   }, [filteredExpenses]);
+
+  const truckConsumptionSummary = useMemo(() => {
+    const productTarget = selectedProduct === 'all' ? null : selectedProduct.toLowerCase().trim();
+    const regs = selectedCar === 'all'
+      ? Array.from(new Set([
+          ...CAR_REGISTRATIONS,
+          ...expenses.map(e => e.carRegistration).filter(Boolean) as string[]
+        ]))
+      : [selectedCar];
+    const rows = regs.map(reg => {
+      const relevant = expenses.filter(e => {
+        if (e.carRegistration !== reg) return false;
+        if (productTarget && (e.product || 'Diesel').toLowerCase().trim() !== productTarget) return false;
+        if (selectedStation !== 'all' && stationKey(e.station) !== stationKey(selectedStation)) return false;
+        return true;
+      });
+      const amount = relevant.reduce((a, e) => a + e.amount, 0);
+      const litres = relevant.reduce((a, e) => a + (e.litres || 0), 0);
+      const lastDate = relevant.reduce((latest, e) => Math.max(latest, e.date || 0), 0);
+      return {
+        reg,
+        fills: relevant.length,
+        amount,
+        litres,
+        avg: litres > 0 ? amount / litres : 0,
+        lastDate
+      };
+    }).filter(r => r.fills > 0).sort((a, b) => b.amount - a.amount);
+
+    const totals = rows.reduce(
+      (acc, r) => ({ fills: acc.fills + r.fills, amount: acc.amount + r.amount, litres: acc.litres + r.litres }),
+      { fills: 0, amount: 0, litres: 0 }
+    );
+    return { rows, totals };
+  }, [expenses, CAR_REGISTRATIONS, selectedProduct, selectedStation, selectedCar]);
 
   const TruckTick = (props: any) => {
     const { x, y, payload } = props;
@@ -485,6 +529,66 @@ export default function Fleet({
     doc.save(`fleet-fueling-${format(new Date(), 'yyyyMMdd')}.pdf`);
   };
 
+  const openExportDialog = () => {
+    const headers = ['Date', 'Car Reg', 'Station', 'Product', 'Litres', 'Amount (KES)'];
+    const rows = [...filteredExpenses]
+      .sort((a, b) => a.date - b.date)
+      .map(e => [
+        format(e.date, 'yyyy-MM-dd'),
+        e.carRegistration,
+        e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-',
+        e.product || 'Diesel',
+        e.litres ? e.litres.toFixed(2) : '-',
+        e.amount.toFixed(2)
+      ]);
+    setExportData({ headers, rows, filename: `fleet-fueling-${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv') => {
+    if (fmt === 'pdf') {
+      await generatePDF();
+      return;
+    }
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (fmt === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const tableHtml = `
+      <html>
+        <head><meta charset="utf-8"></head>
+        <body>
+          <table border="1">
+            <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+            <tbody>
+              ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filename}.xls`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-3 font-sans">
       <div className="flex flex-wrap justify-between items-center gap-2">
@@ -502,7 +606,7 @@ export default function Fleet({
                Truck Dashboard
             </button>
           )}
-          <button onClick={generatePDF} className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer">
+          <button onClick={openExportDialog} className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer">
             <Download className="w-4 h-4" /> Export
           </button>
           <button 
@@ -706,51 +810,79 @@ export default function Fleet({
         </div>
       )}
 
-      {/* Individual Trucks Summary - Compact */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-        {(() => {
-          const stats = CAR_REGISTRATIONS.map(reg => {
-            const relevant = expenses.filter(e => {
-              if (e.carRegistration !== reg) return false;
-              if (selectedProduct !== 'all') {
-                const prod = (e.product || 'Diesel').toLowerCase().trim();
-                return prod === selectedProduct.toLowerCase().trim();
-              }
-              return true;
-            });
-            const totalConsumption = relevant.reduce((acc, e) => acc + e.amount, 0);
-            const lastDate = lastActivity.get(reg) || 0;
-            const isInactive = (Date.now() - lastDate) > 48 * 60 * 60 * 1000;
-            return { reg, totalConsumption, isInactive };
-          }).sort((a, b) => b.totalConsumption - a.totalConsumption);
-          
-          return stats.map(({ reg, totalConsumption, isInactive }, index) => {
-            // Strict deepcharts theme: only indigo or green alternating
-            const isIndigo = index % 2 === 0;
-            const colorClass = isIndigo ? 'text-[#4338CA]' : 'text-[#059669]';
-            const bgClass = isIndigo ? 'bg-[#4338CA]/[0.04] border-[#4338CA]/25' : 'bg-emerald-500/[0.04] border-emerald-500/25';
-            return (
-              <div 
-                key={reg} 
-                className={`px-3 py-2 border rounded-lg shadow-sm relative ${bgClass} cursor-pointer hover:scale-[1.02] transition-transform`}
-                onClick={() => onNavigateToTruck?.(reg)}
-              >
-                <div className="flex items-center justify-between mb-1 text-gray-400">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#4338CA] hover:underline truncate">{reg}</p>
-                  {isInactive && (
-                    <span className="relative flex h-1.5 w-1.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#4338CA]/80 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#4338CA]"></span>
-                    </span>
-                  )}
-                </div>
-                <h3 className={`text-sm sm:text-base font-black font-mono ${colorClass} truncate`}>
-                  {formatCurrency(totalConsumption)}
-                </h3>
-              </div>
-            );
-          });
-        })()}
+      {/* Individual Trucks Summary */}
+      <div className="glass-panel border border-theme-border rounded-xl overflow-hidden">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-theme-border">
+          <h3 className="text-xs font-bold text-theme-text">Truck Consumption Totals</h3>
+          <span className="text-[10px] text-theme-text-muted">
+            {selectedStation === 'all' ? 'All stations' : selectedStation} • {truckConsumptionSummary.totals.fills} fills
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-theme-border text-theme-text-muted uppercase tracking-wider text-[10px]">
+                <th className="px-3 py-2 font-bold">Truck</th>
+                <th className="px-3 py-2 font-bold text-right">Fills</th>
+                <th className="px-3 py-2 font-bold text-right">Litres</th>
+                <th className="px-3 py-2 font-bold text-right">Total (KES)</th>
+                <th className="px-3 py-2 font-bold text-right">Avg KES/L</th>
+                <th className="px-3 py-2 font-bold text-right">Last Fill</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.04]">
+              {truckConsumptionSummary.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center text-theme-text-muted">
+                    No truck fuel logs for this selection.
+                  </td>
+                </tr>
+              ) : truckConsumptionSummary.rows.map(r => (
+                <tr
+                  key={r.reg}
+                  className="hover:bg-white/[0.03] cursor-pointer transition-colors"
+                  onClick={() => onNavigateToTruck?.(r.reg)}
+                  title={`Open ${r.reg} dashboard`}
+                >
+                  <td className="px-3 py-2 font-bold text-[#4338CA]">{r.reg}</td>
+                  <td className="px-3 py-2 text-right font-mono text-theme-text-muted">{r.fills}</td>
+                  <td className="px-3 py-2 text-right font-mono text-theme-text">
+                    {r.litres.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono font-bold text-emerald-400">
+                    {formatCurrency(r.amount)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-theme-text-muted">
+                    {r.avg > 0 ? r.avg.toFixed(2) : '—'}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-theme-text-muted">
+                    {r.lastDate ? format(r.lastDate, 'dd MMM yyyy') : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+            {truckConsumptionSummary.rows.length > 0 && (
+              <tfoot>
+                <tr className="border-t border-theme-border bg-white/[0.02] font-bold">
+                  <td className="px-3 py-2">Total</td>
+                  <td className="px-3 py-2 text-right font-mono">{truckConsumptionSummary.totals.fills}</td>
+                  <td className="px-3 py-2 text-right font-mono">
+                    {truckConsumptionSummary.totals.litres.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono text-emerald-400">
+                    {formatCurrency(truckConsumptionSummary.totals.amount)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono">
+                    {truckConsumptionSummary.totals.litres > 0
+                      ? (truckConsumptionSummary.totals.amount / truckConsumptionSummary.totals.litres).toFixed(2)
+                      : '—'}
+                  </td>
+                  <td className="px-3 py-2" />
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
       </div>
 
       {/* Mini Dashboard & KPI Graph - Compact */}
@@ -1101,6 +1233,16 @@ export default function Fleet({
         onClose={() => setViewingReceipt(null)}
         proof={viewingReceipt}
       />
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Fleet Fueling Report"
+          filename={exportData?.filename || 'fleet-fueling'}
+          onExport={handleExport}
+        />
+      )}
     </div>
   );
 }

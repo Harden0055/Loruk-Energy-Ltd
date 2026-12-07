@@ -16,6 +16,7 @@ import { Search, Filter, Download, Wallet, Trash2, AlertTriangle, Truck, Coins, 
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 
 interface LedgerEntry {
   id: string;
@@ -43,6 +44,8 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
 
   const selectedCustomer = useMemo(() => {
     return customers.find(c => c.id === selectedCustomerId);
@@ -364,6 +367,68 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
     doc.save(`ledger-report-${format(new Date(), 'yyyyMMdd')}.pdf`);
   };
 
+  const openExportDialog = () => {
+    const headRow = ['Date', 'Note', 'Debit', 'Credit', 'Balance'];
+    if (selectedCustomerId === 'all') headRow.splice(1, 0, 'Customer');
+    const rows = filteredEntries.map(e => {
+      const row = [
+        format(e.date, 'yyyy-MM-dd'),
+        e.note,
+        e.debit > 0 ? e.debit.toFixed(2) : '',
+        e.credit > 0 ? e.credit.toFixed(2) : '',
+        e.runningBalance.toFixed(2)
+      ];
+      if (selectedCustomerId === 'all') row.splice(1, 0, e.customerName);
+      return row;
+    });
+    setExportData({ headers: headRow, rows, filename: `ledger-report-${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv') => {
+    if (fmt === 'pdf') {
+      await generatePDF();
+      return;
+    }
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (fmt === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const tableHtml = `
+      <html>
+        <head><meta charset="utf-8"></head>
+        <body>
+          <table border="1">
+            <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+            <tbody>
+              ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filename}.xls`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex justify-between items-center">
@@ -372,12 +437,12 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
           <p className="text-gray-500">Track all financial transactions</p>
         </div>
         <button 
-          onClick={generatePDF}
+          onClick={openExportDialog}
           disabled={filteredEntries.length === 0}
           className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Download className="w-4 h-4" />
-          Export PDF
+          Export
         </button>
       </div>
 
@@ -624,6 +689,16 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
           </table>
         </div>
       </div>
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Ledger Report"
+          filename={exportData?.filename || 'ledger-report'}
+          onExport={handleExport}
+        />
+      )}
     </div>
   );
 }

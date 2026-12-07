@@ -1,14 +1,19 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
 import { formatCurrency, formatLitres, parseDateToTimestamp } from '../lib/utils';
 import { useAuth } from '../lib/auth';
-import { Search, Plus, Trash2, AlertTriangle, X, Edit2, Check, SlidersHorizontal, RotateCcw, Fuel, Coins, Flame, Download, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
+import { Search, Plus, Trash2, AlertTriangle, X, Edit2, CheckCircle2, Check, SlidersHorizontal, RotateCcw, Fuel, Coins, Flame, Download, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { format } from 'date-fns';
 import AIInputModal from '../components/AIInputModal';
 import { QuickAddCustomerModal, QuickAddCustomerStationModal as QuickAddStationModal, QuickAddProductModal } from '../components/QuickAddModal';
 import { Delivery } from '../types';
+import { stationNameMatches } from '../lib/stationSeed';
 import Papa from 'papaparse';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
 
 /** Product families and their accent colours: diesel = green, premium = violet, lubricants = orange. */
 type ProductTone = 'diesel' | 'super' | 'lubricant' | 'other';
@@ -62,6 +67,9 @@ function DeleteDeliveryConfirmModal({
   onConfirm, 
   onClose 
 }: DeleteDeliveryProps) {
+  // Check if this delivery is linked to a station
+  const hasStationLink = !!delivery.stationId || !!delivery.stationName || (!!delivery.stationEntries && delivery.stationEntries.length > 0);
+
   return (
     <div className="fixed inset-0 bg-black/45  flex items-center justify-center p-4 z-50 animate-fade-in">
       <div className="glass-panel rounded-xl shadow-2xl border border-theme-border w-full max-w-md overflow-hidden transform transition-all duration-300 scale-100">
@@ -78,6 +86,17 @@ function DeleteDeliveryConfirmModal({
             <p className="text-base text-gray-700 dark:text-gray-300 font-normal leading-relaxed">
               Are you sure you want to permanently delete this delivery record? This will remove the record from all dashboard logs.
             </p>
+            {hasStationLink ? (
+              <div className="p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-500/30 rounded-lg mb-3">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-sm text-amber-400 font-medium">This delivery is linked to a station ({delivery.stationName || delivery.stationId || 'station'}). Deleting it will remove the station association but keep the delivery data.</span>
+              </div>
+            ) : (
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-500/30 rounded-lg mb-3">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-sm text-emerald-400 font-medium">This delivery has no station association.</span>
+              </div>
+            )}
             <div className="glass-panel p-4 rounded-lg space-y-2 border border-theme-border text-sm font-medium">
               <div className="flex justify-between items-center py-1 border-b border-theme-border">
                 <span className="text-gray-500 dark:text-gray-400">Customer:</span> 
@@ -85,7 +104,7 @@ function DeleteDeliveryConfirmModal({
               </div>
               <div className="flex justify-between items-center py-1 border-b border-theme-border">
                 <span className="text-gray-500 dark:text-gray-400">Product:</span> 
-                <span className="text-gray-900 dark:text-blue-50 font-semibold">{delivery.productType}</span>
+                <ProductLabel productType={delivery.productType} />
               </div>
               <div className="flex justify-between items-center py-1 border-b border-theme-border">
                 <span className="text-gray-500 dark:text-gray-400">Litres:</span> 
@@ -207,11 +226,12 @@ function DeleteMultipleConfirmModal({
   );
 }
 
-export default function Deliveries({ onViewCustomer, initialAction, initialFilter }: { onViewCustomer?: (id: string) => void; initialAction?: string; initialFilter?: string }) {
+export default function Deliveries({ onViewCustomer, onViewStation, initialAction, initialFilter }: { onViewCustomer?: (id: string) => void; onViewStation?: (id: string, name: string) => void; initialAction?: string; initialFilter?: string }) {
   const { user } = useAuth();
   const isAdmin = (user as any)?.role === 'admin' || user?.email?.includes('admin');
   const { deliveries, loading } = useDeliveries();
   const { customers } = useCustomers();
+  const { stations: allCustomerStations } = useCustomerStations();
   const { data: products } = useProducts();
   const uniqueProducts = useMemo(() => {
     return Object.values(
@@ -239,26 +259,16 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  // Which table row's actions (⋮) menu is open (hover-activated with timeout)
+  // Which table row's actions (⋮) menu is open (click-activated)
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [menuTimeoutId, setMenuTimeoutId] = useState<NodeJS.Timeout | null>(null);
 
-  // Hover handlers for actions menu with delay on exit
-  const handleOpenMenu = (id: string) => {
-    if (menuTimeoutId) clearTimeout(menuTimeoutId);
-    setOpenMenuId(id);
-  };
-  
-  const handleCloseMenuDelay = (id: string, timeoutMs = 300) => {
-    // Clear any existing close timeout first
-    if (menuTimeoutId && menuTimeoutId.current) {
-      clearTimeout(menuTimeoutId.current);
-    }
-    // Set new timeout to close after delay
-    const id1 = setTimeout(() => {
+  // Toggle the actions menu open/closed on click
+  const toggleActionsMenu = (id: string) => {
+    if (openMenuId === id) {
       setOpenMenuId(null);
-    }, timeoutMs);
-    setMenuTimeoutId(id1 as unknown as NodeJS.Timeout);
+    } else {
+      setOpenMenuId(id);
+    }
   };
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -267,6 +277,7 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<{
     customerId: string;
+    stationId: string;
     productType: string;
     litres: string;
     totalAmount: string;
@@ -285,6 +296,9 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
   const [filterMinLitres, setFilterMinLitres] = useState<string>('');
   const [filterMaxLitres, setFilterMaxLitres] = useState<string>('');
   const [sortBy, setSortBy] = useState<string>('date-desc');
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: any[][]; filename: string } | null>(null);
+  const [showAddStationModal, setShowAddStationModal] = useState(false);
 
   // Customer chart: collapsed shows the top few, expanded reveals everyone
   const [chartExpanded, setChartExpanded] = useState(false);
@@ -293,8 +307,15 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
     setEditingId(d.id);
     setEditForm({
       customerId: d.customerId,
+      // Pre-select the recorded station; single-station customers fall back to
+      // their only station so a legacy blank record is fixed on save.
+      stationId: d.stationId
+        || allCustomerStations.find(s => s.customerId === d.customerId && stationNameMatches(s.name, d.stationName))?.id
+        || (allCustomerStations.filter(s => s.customerId === d.customerId).length === 1
+          ? allCustomerStations.find(s => s.customerId === d.customerId)!.id
+          : ''),
       productType: d.productType,
-      litres: d.productType === 'Super/Diesel Split' ? `${(d.superLitres || 0) / 1000}/${(d.dieselLitres || 0) / 1000}` : String(d.litres),
+      litres: d.productType === 'Super/Diesel Split' ? `${(d.superLitres || 0) / 1000}/${(d.dieselLitres || 0) / 1000} K Lts` : String(d.litres),
       totalAmount: String(d.totalAmount),
       superAmount: String(d.superAmount || 0),
       dieselAmount: String(d.dieselAmount || 0),
@@ -351,6 +372,56 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
       const customerChanged = originalDelivery.customerId !== newCustomerId;
       const amountChanged = originalDelivery.totalAmount !== newAmt;
 
+      // Resolve the station for this delivery before touching balances so an
+      // invalid edit cannot leave the accounts half-updated.
+      const targetStations = allCustomerStations.filter(s => s.customerId === newCustomerId);
+      const existingEntries = originalDelivery.stationEntries || [];
+      const isMultiEntry = existingEntries.length > 1;
+      let stationPatch: Partial<Delivery> = {};
+
+      if (isMultiEntry) {
+        // A multi-station delivery keeps its per-station breakdown. Only a
+        // customer change needs to remap those entries to the new customer.
+        if (customerChanged) {
+          const remapped = existingEntries.map((entry, idx) => {
+            const match = targetStations.find(s => s.id === entry.stationId) ||
+              targetStations.find(s => stationNameMatches(s.name, entry.stationName)) ||
+              targetStations[Math.min(idx, Math.max(targetStations.length - 1, 0))];
+            return {
+              ...entry,
+              stationId: match?.id || entry.stationId || '',
+              stationName: match?.name || entry.stationName || ''
+            };
+          });
+          stationPatch = {
+            stationEntries: remapped,
+            stationId: remapped[0]?.stationId || '',
+            stationName: remapped[0]?.stationName || ''
+          };
+        }
+      } else {
+        // Single-station (or legacy untagged) delivery: the editor's station
+        // dropdown decides where this delivery belongs.
+        const chosenStation = targetStations.find(s => s.id === editForm.stationId) ||
+          (targetStations.length === 1 ? targetStations[0] : undefined);
+        if (targetStations.length > 0 && !chosenStation) {
+          alert('Please select the filling station for this delivery.');
+          setInlineSaveLoading(false);
+          return;
+        }
+        stationPatch = {
+          stationId: chosenStation?.id || '',
+          stationName: chosenStation?.name || ''
+        };
+        if (existingEntries.length === 1) {
+          stationPatch.stationEntries = existingEntries.map(entry => ({
+            ...entry,
+            stationId: chosenStation?.id || entry.stationId || '',
+            stationName: chosenStation?.name || entry.stationName || ''
+          }));
+        }
+      }
+
       if (customerChanged) {
         const oldCustomer = customers.find(c => c.id === originalDelivery.customerId);
         if (oldCustomer) {
@@ -384,6 +455,7 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
         litres: newLitres,
         totalAmount: newAmt,
         date: new Date(editForm.date).getTime() || Date.now(),
+        ...stationPatch,
         ...(isSplit ? {
           superLitres: superL,
           dieselLitres: dieselL,
@@ -409,22 +481,104 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
     }
   };
 
-  const exportDeliveries = () => {
-    const csv = Papa.unparse(filtered.map(d => ({
-        Date: format(d.date, 'yyyy-MM-dd HH:mm'),
-        Customer: customers.find(c => c.id === d.customerId)?.name || 'Unknown',
-        'Product Code': d.productId || '-',
-        Product: d.productType,
-        Litres: d.litres,
-        Amount: d.totalAmount
-    })));
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `deliveries-${format(new Date(), 'yyyy-MM-dd')}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const openExportDialog = () => {
+    const headers = ['Date', 'Customer', 'Station', 'Product Code', 'Product', 'Litres', 'Amount (KES)'];
+    const rows = filtered.map(d => [
+      format(d.date, 'yyyy-MM-dd HH:mm'),
+      customers.find(c => c.id === d.customerId)?.name || 'Unknown',
+      d.stationEntries && d.stationEntries.length > 1
+        ? d.stationEntries.map(e => e.stationName || 'Unassigned').join('; ')
+        : d.stationName || '-',
+      d.productId || '-',
+      d.productType,
+      d.litres.toFixed(2),
+      d.totalAmount.toFixed(2)
+    ]);
+    setExportData({ headers, rows, filename: `deliveries-${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (format: 'pdf' | 'xls' | 'csv') => {
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (format === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } else if (format === 'xls') {
+      const tableHtml = `
+        <html>
+          <head><meta charset="utf-8"></head>
+          <body>
+            <table border="1">
+              <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+              <tbody>
+                ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+              </tbody>
+            </table>
+          </body>
+        </html>
+      `;
+      const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.xls`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } else if (format === 'pdf') {
+      const doc = new jsPDF();
+      const totalLitres = filtered.reduce((acc, d) => acc + (d.litres || 0), 0);
+      const totalAmount = filtered.reduce((acc, d) => acc + (d.totalAmount || 0), 0);
+
+      let currentY = await setupPdfHeader({
+        doc,
+        title: 'DELIVERIES REPORT',
+        leftBoxLines: [
+          'Loruk Energy Limited',
+          'T/A Sales & Distribution',
+          'P.O BOX 342',
+          `Records: ${filtered.length}`
+        ],
+        rightBoxLines: [
+          { label: 'Total Litres :', value: `${totalLitres.toLocaleString('en-US', { maximumFractionDigits: 2 })} L` },
+          { label: 'Total Amount :', value: `KES ${totalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}` }
+        ]
+      });
+
+      doc.setFontSize(10);
+      doc.setFont("helvetica", "bold");
+      doc.text('Deliveries Ledger:', 14, currentY);
+      doc.setFont("helvetica", "normal");
+      currentY += 6;
+
+      autoTable(doc, {
+        startY: currentY,
+        theme: 'grid',
+        head: [headers],
+        body: rows,
+        foot: [['', '', '', '', '', totalLitres.toFixed(2), `KES ${totalAmount.toLocaleString()}`]],
+        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
+        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        columnStyles: {
+          5: { halign: 'right' },
+          6: { halign: 'right' }
+        }
+      });
+
+      const finalY = (doc as any).lastAutoTable.finalY + 10;
+      addPdfFooter(doc, finalY, 'Deliveries Report', 'P.O BOX 342');
+      doc.save(`${filename}.pdf`);
+    }
   };
 
   const confirmDelete = async () => {
@@ -696,11 +850,11 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
             </button>
           )}
           <button
-            onClick={exportDeliveries}
+            onClick={openExportDialog}
             className="w-full sm:w-auto bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 px-4 py-2 rounded-lg text-lg font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            Export CSV
+            Export
           </button>
           <button
             onClick={() => {
@@ -1008,6 +1162,7 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
                 <th className="modern-th">Customer</th>
+                <th className="modern-th">Station</th>
                 <th className="modern-th">Product</th>
                 <th className="modern-th">Litres / Qty</th>
                 <th className="modern-th">Total Amount</th>
@@ -1065,7 +1220,19 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
                         <div className="w-full min-w-[150px]">
                           <select
                             value={editForm.customerId}
-                            onChange={e => setEditForm({ ...editForm, customerId: e.target.value })}
+                            onChange={e => {
+                              const customerId = e.target.value;
+                              const sts = allCustomerStations.filter(s => s.customerId === customerId);
+                              // Moving the delivery to another customer must
+                              // also move it to one of that customer's stations.
+                              setEditForm({
+                                ...editForm,
+                                customerId,
+                                stationId: sts.length === 1
+                                  ? sts[0].id
+                                  : sts.some(s => s.id === editForm.stationId) ? editForm.stationId : ''
+                              });
+                            }}
                             className="w-full px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                           >
                             {customers.map(c => (
@@ -1082,6 +1249,82 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
                             {customers.find(c => c.id === d.customerId)?.name || 'Unknown'}
                           </button>
                         </>
+                      )}
+                    </td>
+                    <td className="modern-td">
+                      {isEditing && editForm ? (
+                        d.stationEntries && d.stationEntries.length > 1 ? (
+                          <div className="space-y-0.5">
+                            {d.stationEntries.map((entry, i) => (
+                              <span key={`${entry.stationId}-${i}`} className="block text-xs font-semibold text-emerald-400">
+                                {entry.stationName || 'Unassigned'}
+                              </span>
+                            ))}
+                            <span className="block text-[10px] text-theme-text-muted">Multi-station delivery</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <select
+                              defaultValue={editForm.stationId || ''}
+                              onChange={e => setEditForm({ ...editForm, stationId: e.target.value })}
+                              className="w-full px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                            >
+                              <option value="" disabled className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
+                                {allCustomerStations.some(s => s.customerId === editForm.customerId)
+                                  ? 'Select station'
+                                  : 'No stations for this customer'}
+                              </option>
+                              {allCustomerStations
+                                .filter(s => s.customerId === editForm.customerId)
+                                .map(s => (
+                                  <option key={s.id} value={s.id} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
+                                    {s.name}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setShowAddStationModal(true)}
+                              className="px-2 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1.5 transition-colors"
+                              title="Add new station for this customer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Add
+                            </button>
+                          </div>
+                        )
+                      ) : d.stationEntries && d.stationEntries.length > 1 ? (
+                        <div className="flex flex-col gap-0.5">
+                          {d.stationEntries.map((entry, i) => {
+                            const resolvedName = allCustomerStations.find(s => s.id === entry.stationId)?.name
+                              || entry.stationName
+                              || 'Unassigned';
+                            return entry.stationId ? (
+                              <button
+                                key={`${entry.stationId}-${i}`}
+                                onClick={() => onViewStation?.(entry.stationId, resolvedName)}
+                                className="text-left underline cursor-pointer focus:outline-none focus-visible:underline focus-visible:text-emerald-300"
+                                title={`Open ${resolvedName} dashboard`}
+                                aria-label={`Open ${resolvedName} station dashboard`}
+                              >
+                                {resolvedName}
+                              </button>
+                            ) : (
+                              <span key={`entry-${i}`} className="text-amber-400 text-sm font-semibold">{resolvedName}</span>
+                            );
+                          })}
+                        </div>
+                      ) : d.stationName && d.stationName !== '-' ? (
+                        <button
+                          onClick={() => onViewStation?.(d.stationId || '', d.stationName || '')}
+                          className="underline cursor-pointer focus-visible:underline focus-visible:text-emerald-300"
+                          title="Open station dashboard"
+                          aria-label={`Open ${d.stationName} station dashboard`}
+                        >
+                          {d.stationName}
+                        </button>
+                      ) : (
+                        <span className="text-amber-400 text-sm font-semibold">Unassigned</span>
                       )}
                     </td>
                     <td className="modern-td">
@@ -1168,14 +1411,14 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
                           </button>
                         </div>
                       ) : (
-                        <div 
-                          className="relative flex justify-end"
-                          onMouseEnter={() => handleOpenMenu(d.id)}
-                          onMouseLeave={() => handleCloseMenuDelay(d.id)}
-                        >
+                        <div className="relative flex justify-end">
                           <button
-                            className="p-2 text-gray-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors rounded-md inline-flex items-center justify-center cursor-pointer"
+                            className="p-2 text-gray-400 dark:text-blue-500 focus:outline-none focus:bg-blue-50 dark:focus:bg-blue-900/20 rounded-md inline-flex items-center justify-center cursor-pointer"
                             title="More actions"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleActionsMenu(d.id);
+                            }}
                           >
                             <MoreVertical className="w-5 h-5" />
                           </button>
@@ -1183,18 +1426,17 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
                             <>
                               <div
                                 className="fixed inset-0 z-30"
-                                onClick={() => setOpenMenuId(null)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMenuId(null);
+                                }}
                               />
                               <div 
                                 className="absolute right-0 top-full mt-1 z-40 w-40 glass-panel border border-theme-border rounded-lg shadow-lg py-1 overflow-hidden"
-                                onMouseEnter={() => {
-                                  // Clear close delay when hovering menu
-                                  if (menuTimeoutId) clearTimeout(menuTimeoutId);
-                                }}
-                                onMouseLeave={() => handleCloseMenuDelay(d.id, 150)}
                               >
                                 <button
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setOpenMenuId(null);
                                     startInlineEdit(d);
                                   }}
@@ -1204,7 +1446,8 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
                                   Edit
                                 </button>
                                 <button
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setOpenMenuId(null);
                                     setDeletingDelivery(d);
                                   }}
@@ -1226,6 +1469,16 @@ export default function Deliveries({ onViewCustomer, initialAction, initialFilte
           </table>
         </div>
       </div>
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Deliveries Report"
+          filename={exportData?.filename || 'deliveries'}
+          onExport={handleExport}
+        />
+      )}
     </div>
   );
 }
@@ -1501,6 +1754,11 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
       setValidationError('Please select a customer');
       return;
     }
+
+    if (customerStations.length === 0) {
+      setValidationError('This customer has no filling station yet. Choose "+ Add New Station..." before recording the delivery.');
+      return;
+    }
     
     if (!isNonLiquid && !form.litres) {
       setValidationError('Litres required for liquid products');
@@ -1529,6 +1787,15 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
       return;
     }
 
+    // Never allow a delivery without a filling station when the customer has
+    // stations. Single-station customers auto-fall back to their only station.
+    let selectedStation = customerStations.find(s => s.id === form.stationId);
+    if (!selectedStation && customerStations.length === 1) selectedStation = customerStations[0];
+    if (customerStations.length > 0 && !selectedStation) {
+      setValidationError('Please select a filling station for this delivery');
+      return;
+    }
+
     setLoading(true);
     
     try {
@@ -1551,8 +1818,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
         amt = superA + dieselA;
       }
       
-      const selectedStation = customerStations.find(s => s.id === form.stationId);
-      await createDelivery({ 
+      await createDelivery({  
         customerId: form.customerId, 
         stationId: selectedStation?.id || '',
         stationName: selectedStation?.name || '',
@@ -1647,7 +1913,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
                   Filling Station{customerStations.length > 1 ? ' *' : ''}
                 </label>
                 <select
-                  required={customerStations.length > 1}
+                  required={customerStations.length >= 1}
                   value={form.stationId || ''}
                   onChange={e => {
                     if (e.target.value === '__ADD_NEW_STATION__') {

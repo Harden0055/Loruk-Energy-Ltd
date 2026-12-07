@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
-import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment } from '../lib/db';
+import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment, usePaymentAccounts } from '../lib/db';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber } from '../lib/utils';
 import { useAuth } from '../lib/auth';
-import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X } from 'lucide-react';
+import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X, CreditCard } from 'lucide-react';
 import { format } from 'date-fns';
 import { Payment } from '../types';
 import AIInputModal from '../components/AIInputModal';
 import { QuickAddCustomerModal } from '../components/QuickAddModal';
+import { rebuildCustomerInvoiceAllocations } from '../lib/documents';
 
 export default function Payments({ onViewCustomer, initialAction }: { onViewCustomer?: (id: string) => void; initialAction?: string }) {
   const { user } = useAuth();
   const isAdmin = (user as any)?.role === 'admin' || user?.email?.includes('admin');
   const { payments, loading } = usePayments();
   const { customers } = useCustomers();
+  const { accounts } = usePaymentAccounts();
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(initialAction === 'add');
   const [showAIModal, setShowAIModal] = useState(false);
@@ -37,6 +39,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
         await updateCustomer(customer.id, {}, { balance: deletingPayment.amount }, user?.email || 'system');
       }
       await deletePayment(deletingPayment.id);
+      await rebuildCustomerInvoiceAllocations(deletingPayment.customerId);
       setDeletingPayment(null);
     } catch (err: any) {
       console.error(err);
@@ -92,7 +95,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
         </div>
       </div>
 
-      {isAdding && <AddPaymentModal onClose={() => setIsAdding(false)} customers={customers} initialData={initialForm} />}
+      {isAdding && <AddPaymentModal onClose={() => setIsAdding(false)} customers={customers} accounts={accounts} initialData={initialForm} />}
       {showAIModal && <AIInputModal onClose={() => setShowAIModal(false)} onResult={handleAIResult} />}
 
       {deletingPayment && (
@@ -117,20 +120,44 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
                 <th className="modern-th">Date</th>
                 <th className="modern-th">Customer</th>
                 <th className="modern-th">Amount</th>
+                <th className="modern-th">Account</th>
+                <th className="modern-th">Settled Invoices</th>
                 <th className="modern-th">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-blue-900">
               {loading ? (
-                <tr className="modern-tr"><td colSpan={4} className="px-4 py-8 text-center text-gray-500 text-base">Loading payments...</td></tr>
+                <tr className="modern-tr"><td colSpan={6} className="px-4 py-8 text-center text-gray-500 text-base">Loading payments...</td></tr>
               ) : filtered.length === 0 ? (
-                <tr className="modern-tr"><td colSpan={4} className="px-4 py-8 text-center text-gray-500 text-base">No payments found.</td></tr>
+                <tr className="modern-tr"><td colSpan={6} className="px-4 py-8 text-center text-gray-500 text-base">No payments found.</td></tr>
               ) : filtered.map(p => (
                 <tr key={p.id} className="hover:bg-white/5 dark:hover:bg-blue-900/50 transition-colors">
                   <td className="modern-td">{format(p.date, 'MMM d, yyyy HH:mm')}</td>
                   <td className="modern-td"><button className="hover:underline text-[#4F46E5] hover:text-indigo-300 cursor-pointer font-bold transition-colors" onClick={() => onViewCustomer?.(p.customerId)}>{customers.find(c => c.id === p.customerId)?.name || 'Unknown'}</button></td>
                   <td className="modern-td !text-[#059669] font-bold font-mono text-base">
                     {formatCurrency(p.amount)}
+                  </td>
+                  <td className="modern-td text-xs text-theme-text-muted">
+                    {accounts.find(a => a.id === p.paymentAccountId)?.label ||
+                      accounts.find(a => a.isDefault)?.label ||
+                      'Default account'}
+                  </td>
+                  <td className="modern-td text-xs font-mono">
+                    {p.allocations && p.allocations.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {p.allocations.map(a => (
+                          <span
+                            key={`${p.id}-${a.invoiceId}`}
+                            className="inline-flex px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20"
+                            title={`Invoice ${a.invoiceNumber}: ${formatCurrency(a.amount)}`}
+                          >
+                            #{a.invoiceNumber}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-gray-500">Unallocated</span>
+                    )}
                   </td>
                   <td className="modern-td">
                     <button 
@@ -139,7 +166,8 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
                           id: p.id,
                           customerId: p.customerId,
                           amount: p.amount,
-                          date: p.date
+                          date: p.date,
+                          paymentAccountId: p.paymentAccountId
                         });
                         setIsAdding(true);
                       }}
@@ -168,7 +196,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
   );
 }
 
-export function AddPaymentModal({ onClose, customers, initialData }: { onClose: () => void, customers: any[], initialData?: any }) {
+export function AddPaymentModal({ onClose, customers, accounts = [], initialData }: { onClose: () => void, customers: any[], accounts?: any[], initialData?: any }) {
   const { user } = useAuth();
   const isAdmin = (user as any)?.role === 'admin' || user?.email?.includes('admin');
   const [loading, setLoading] = useState(false);
@@ -191,12 +219,20 @@ export function AddPaymentModal({ onClose, customers, initialData }: { onClose: 
     : (localStorage.getItem('last_static_date') || localStorage.getItem('payment_last_entered_date') || format(new Date(), 'yyyy-MM-dd'));
 
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const defaultAccount = accounts.find((a: any) => a.isDefault) || accounts[0];
 
   const [form, setForm] = useState({
     customerId: matchedCustomerId || '',
     amount: (initialData?.amount !== undefined) ? String(initialData.amount) : '',
-    date: initialDateStr
+    date: initialDateStr,
+    paymentAccountId: initialData?.paymentAccountId || defaultAccount?.id || ''
   });
+
+  React.useEffect(() => {
+    if (!form.paymentAccountId && defaultAccount?.id) {
+      setForm(prev => ({ ...prev, paymentAccountId: defaultAccount.id }));
+    }
+  }, [defaultAccount?.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -235,17 +271,23 @@ export function AddPaymentModal({ onClose, customers, initialData }: { onClose: 
         const updatePayload: Partial<Payment> = {
           customerId: form.customerId,
           date: newTimestamp,
-          amount: amountVal
+          amount: amountVal,
+          paymentAccountId: form.paymentAccountId || undefined
         };
 
         await updatePayment(initialData.id, updatePayload);
+        await rebuildCustomerInvoiceAllocations(initialData.customerId);
+        if (initialData.customerId !== form.customerId) {
+          await rebuildCustomerInvoiceAllocations(form.customerId);
+        }
       } else {
         // Normal Create Mode
         const createPayload: Omit<Payment, 'id' | 'updatedBy' | 'actionType'> = { 
           customerId: form.customerId, 
           date: newTimestamp,
           amount: amountVal,
-          createdBy: user?.uid || user?.email || 'unknown'
+          createdBy: user?.uid || user?.email || 'unknown',
+          paymentAccountId: form.paymentAccountId || undefined
         };
 
         await createPayment(createPayload, user?.email || 'system');
@@ -321,6 +363,32 @@ export function AddPaymentModal({ onClose, customers, initialData }: { onClose: 
                 value={form.amount} onChange={e => setForm({...form, amount: e.target.value})}
                 className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 text-slate-200 text-base shadow-sm font-mono font-bold"
               />
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-emerald-400 mb-1.5">Payment Account</label>
+              <select
+                value={form.paymentAccountId}
+                onChange={e => setForm({ ...form, paymentAccountId: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 text-slate-200 text-base shadow-sm cursor-pointer"
+              >
+                <option className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900" value="">
+                  Use default account
+                </option>
+                {accounts.map((account: any) => (
+                  <option
+                    className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900"
+                    key={account.id}
+                    value={account.id}
+                  >
+                    {account.label}
+                    {account.isDefault ? ' (default)' : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-2xs text-gray-500 mt-1">
+                <CreditCard className="w-3 h-3 inline mr-1" />
+                The payment first settles the customer's oldest unpaid invoices.
+              </p>
             </div>
           </div>
           <div className="px-6 py-4 bg-[#000000] border-t border-white/10 flex justify-end gap-3">

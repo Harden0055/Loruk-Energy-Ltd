@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { 
   useStations, 
   useDailyPumpReadings, 
@@ -12,9 +13,13 @@ import {
   useFuelRates,
   useOpeningStocks
 } from '../lib/operationsDb';
-import { useDeliveries, useFleetExpenses } from '../lib/db';
+import { useDeliveries, useFleetExpenses, useCustomerStations } from '../lib/db';
+import { stationKey } from '../lib/stationSeed';
 import { formatCurrency, formatLitres } from '../lib/utils';
 import { format } from 'date-fns';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
 import {
   Droplets,
   Building2, 
@@ -35,6 +40,7 @@ import {
   Activity, 
   Filter, 
   ChevronDown, 
+  ChevronUp,
   Layers, 
   FileText, 
   BarChart3, 
@@ -95,6 +101,7 @@ export default function StationDashboard({
   const { openingStocks = [] } = useOpeningStocks();
   const { deliveries = [] } = useDeliveries();
   const { expenses: fleetExpenses = [] } = useFleetExpenses();
+  const { stations: customerStations = [] } = useCustomerStations();
 
   // Main-app data sources (legacy FuelSuite collection merges removed)
   const mergedPumpReadings = pumpReadings;
@@ -116,9 +123,28 @@ export default function StationDashboard({
         s.name.toLowerCase() === trimmed || 
         s.name.toLowerCase().includes(trimmed) || 
         trimmed.includes(s.name.toLowerCase()) ||
-        (s.code && s.code.toLowerCase() === trimmed)
+        (s.code && s.code.toLowerCase() === trimmed) ||
+        // Alias-aware match after code/name exact checks
+        stationKey(s.name) === stationKey(stationName)
       );
       if (found) return found;
+    }
+    if (stationName) {
+      const cs = customerStations.find(
+        s => (stationId && s.id === stationId) || stationKey(s.name) === stationKey(stationName)
+      );
+      if (cs) {
+        return {
+          id: cs.id,
+          name: cs.name,
+          code: '',
+          location: cs.location || '',
+          status: 'active',
+          margin: cs.profitMargin || 0,
+          customerId: cs.customerId,
+          createdAt: cs.createdAt || 0
+        } as any;
+      }
     }
     return stations[0] || {
       id: 'default-1',
@@ -127,9 +153,10 @@ export default function StationDashboard({
       location: 'Ndalu',
       status: 'active',
       tradingAs: 'T/A Loruk Energy Ltd',
-      poBox: 'P.O BOX 342'
+      poBox: 'P.O BOX 342',
+      margin: 0
     };
-  }, [stations, stationId, stationName]);
+  }, [stations, customerStations, stationId, stationName]);
 
   const activeName = currentStation.name;
 
@@ -156,12 +183,17 @@ export default function StationDashboard({
     if (isCurNdalu && isItemNdalu) return true;
     if (isCurJunction && isItemJunction) return true;
 
-    return false;
+    // Alias-aware comparison (BSS ↔ Bendera, T/A prefixes, etc.)
+    return stationKey(itemStation) === stationKey(activeName);
   };
 
   // State Filters
   const [activeTab, setActiveTab] = useState<'overview' | 'deliveries' | 'expenses' | 'timeline'>('overview');
+  const [viewMode, setViewMode] = useState<'delivery' | 'consumption'>('delivery');
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: any[][]; filename: string } | null>(null);
   const [dateRange, setDateRange] = useState<'all' | '7d' | '30d' | 'this_month'>('all');
+  const [chartCollapsed, setChartCollapsed] = useState(false);
   const [timelineSearch, setTimelineSearch] = useState('');
   const [timelineFilter, setTimelineFilter] = useState<'all' | 'fuel' | 'lpg' | 'expense' | 'invoice' | 'delivery'>('all');
 
@@ -243,12 +275,19 @@ export default function StationDashboard({
       .sort((a, b) => (b.date || 0) - (a.date || 0));
   }, [fleetExpenses, activeName, dateRange]);
 
-  // 7. Deliveries received
+  // 7. Deliveries received by THIS station
   const stationDeliveries = useMemo(() => {
     return (deliveries || [])
+      .filter(d => {
+        const idMatch = !!currentStation.id && d.stationId === currentStation.id;
+        const entryMatch = (d.stationEntries || []).some(
+          e => (!!currentStation.id && e.stationId === currentStation.id) || stationKey(e.stationName) === stationKey(activeName)
+        );
+        return idMatch || matchesStation(d.stationName) || entryMatch;
+      })
       .filter(d => isWithinDateRange(d.date))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
-  }, [deliveries, dateRange]);
+  }, [deliveries, dateRange, activeName, currentStation.id]);
 
   // --- Aggregate Metrics ---
   const fuelMetrics = useMemo(() => {
@@ -462,6 +501,186 @@ export default function StationDashboard({
     window.print();
   };
 
+  const handleExportPDF = async () => {
+    const stationLabel = currentStation.name || 'station';
+    const filename = `station-statement-${stationLabel.replace(/\s+/g, '-')}-${format(new Date(), 'yyyyMMdd')}`;
+
+    const deliveryRows = stationDeliveries.map(d => [
+      format(new Date(d.date || 0), 'dd MMM yyyy'),
+      d.productType || 'Diesel',
+      d.litres ? d.litres.toFixed(2) : '0.00',
+      d.litres > 0 ? ((d.totalAmount || 0) / d.litres).toFixed(2) : '0.00',
+      `Ksh ${(d.totalAmount || 0).toLocaleString()}`
+    ]);
+
+    const allRows = [...deliveryRows];
+    if (stationFleetExpenses.length > 0) {
+      const fleetRows = stationFleetExpenses.map(e => [
+        format(new Date(e.date || 0), 'dd MMM yyyy'),
+        e.carRegistration || 'Truck',
+        e.product || 'Diesel',
+        e.litres ? e.litres.toFixed(2) : '0.00',
+        `Ksh ${e.amount.toLocaleString()}`
+      ]);
+      allRows.push(['', '', '', '', '']);
+      allRows.push(...fleetRows);
+    }
+
+    setExportData({
+      headers: ['Date', 'Product', 'Litres', 'Rate (KES/L)', 'Amount (KES)'],
+      rows: allRows,
+      filename
+    });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv') => {
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (fmt === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } else if (fmt === 'xls') {
+      // For XLS, we'll create an HTML table and save as .xls
+      const tableHtml = `
+        <html>
+          <head><meta charset="utf-8"></head>
+          <body>
+            <table border="1">
+              <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+              <tbody>
+                ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+              </tbody>
+            </table>
+          </body>
+        </html>
+      `;
+      const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.xls`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } else if (fmt === 'pdf') {
+      const doc = new jsPDF();
+      const stationLabel = currentStation.name || 'Station';
+      const stationCode = currentStation.code || 'ST-001';
+      const stationLocation = currentStation.location || '';
+      const stationCustomer = currentStation.tradingAs || '';
+
+      let currentY = await setupPdfHeader({
+        doc,
+        title: `STATION STATEMENT - ${stationLabel}`,
+        leftBoxLines: [
+          'Loruk Energy Limited',
+          `Station: ${stationLabel}`,
+          `Code: ${stationCode}`,
+          stationLocation ? `Location: ${stationLocation}` : '',
+          stationCustomer ? `Customer: ${stationCustomer}` : ''
+        ].filter(Boolean),
+        rightBoxLines: [
+          { label: 'Total Deliveries:', value: `${fuelMetrics.totalLitres.toLocaleString()} L` },
+          { label: 'Total Amount:', value: `Ksh ${fuelMetrics.totalFuelRev.toLocaleString()}` },
+          { label: 'Profit:', value: `Ksh ${netOperatingProfit.toLocaleString()}` },
+          { label: 'Records:', value: `${stationDeliveries.length}` }
+        ]
+      });
+
+      // Station Summary Box
+      doc.setFillColor(245, 247, 250);
+      doc.setDrawColor(218, 223, 230);
+      doc.setLineWidth(0.3);
+      doc.roundedRect(14, currentY, 130, 14, 2, 2, 'FD');
+
+      doc.setFontSize(9.5);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(60, 60, 60);
+      doc.text('Station Summary:', 18, currentY + 9);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(0, 0, 0);
+      doc.text(`${stationLabel} • ${stationCode}`, 75, currentY + 9);
+
+      currentY += 21;
+
+      // Deliveries Table
+      doc.setFontSize(10);
+      doc.setFont("helvetica", "bold");
+      doc.text('Deliveries Ledger:', 14, currentY);
+      doc.setFont("helvetica", "normal");
+      currentY += 6;
+
+      autoTable(doc, {
+        startY: currentY,
+        theme: 'grid',
+        head: [headers],
+        body: rows.filter(r => r[0] !== '' || r[1] !== ''),
+        foot: [['', '', fuelMetrics.totalLitres.toFixed(2), '', `Ksh ${fuelMetrics.totalFuelRev.toLocaleString()}`]],
+        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
+        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        columnStyles: {
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right' }
+        }
+      });
+
+      // Fleet Fueling Table (if any)
+      if (stationFleetExpenses.length > 0) {
+        currentY = (doc as any).lastAutoTable.finalY + 12;
+        doc.setFontSize(10);
+        doc.setFont("helvetica", "bold");
+        doc.text('Fleet Fueling (Truck Consumption):', 14, currentY);
+        doc.setFont("helvetica", "normal");
+        currentY += 6;
+
+        const fleetTotalLitres = stationFleetExpenses.reduce((acc, e) => acc + (e.litres || 0), 0);
+        const fleetTotalAmount = stationFleetExpenses.reduce((acc, e) => acc + e.amount, 0);
+
+        const fleetRows = stationFleetExpenses.map(e => [
+          format(new Date(e.date || 0), 'dd MMM yyyy'),
+          e.carRegistration || 'Truck',
+          e.product || 'Diesel',
+          e.litres ? e.litres.toFixed(2) : '0.00',
+          `Ksh ${e.amount.toLocaleString()}`
+        ]);
+
+        autoTable(doc, {
+          startY: currentY,
+          theme: 'grid',
+          head: [['Date', 'Vehicle', 'Product', 'Litres', 'Amount (KES)']],
+          body: fleetRows,
+          foot: [['', '', '', fleetTotalLitres.toFixed(2), `Ksh ${fleetTotalAmount.toLocaleString()}`]],
+          headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
+          bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
+          footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
+          columnStyles: {
+            3: { halign: 'right' },
+            4: { halign: 'right' }
+          }
+        });
+
+        currentY = (doc as any).lastAutoTable.finalY + 10;
+      } else {
+        currentY = (doc as any).lastAutoTable.finalY + 10;
+      }
+
+      addPdfFooter(doc, currentY, stationLabel, currentStation.poBox || 'P.O BOX 342');
+
+      doc.save(`${filename}.pdf`);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-in font-sans p-2 sm:p-4 text-theme-text" id="station-dashboard-container">
       {/* Top Breadcrumb & Station Switcher Header */}
@@ -553,6 +772,14 @@ export default function StationDashboard({
           </div>
 
           <button
+            onClick={handleExportPDF}
+            className="px-3.5 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm hover:border-emerald-500/50"
+            title="Export Report"
+          >
+            <Download className="w-4 h-4" />
+            <span className="hidden sm:inline">Export</span>
+          </button>
+          <button
             onClick={handlePrintDossier}
             className="px-3.5 py-2 bg-white/[0.04] hover:bg-white/[0.08] text-theme-text border border-theme-border rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm hover:border-emerald-500/40"
             title="Print Station Dossier"
@@ -643,9 +870,14 @@ export default function StationDashboard({
                 {netOperatingProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </h3>
             </div>
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-500/15 px-1.5 py-0.5 rounded mt-1.5 border border-emerald-500/30">
-              <Percent className="w-2.5 h-2.5" /> Margin: {profitMarginPct.toFixed(1)}%
-            </span>
+            <div className="flex flex-wrap items-center gap-1 mt-1.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                <Percent className="w-2.5 h-2.5" /> Margin: {profitMarginPct.toFixed(1)}%
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                Ksh {Number(currentStation.margin || 0).toFixed(2)}/L → Ksh {(fuelMetrics.totalLitres * Number(currentStation.margin || 0)).toLocaleString()}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -714,6 +946,52 @@ export default function StationDashboard({
             >
               <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Chart Collapse/Expand Button */}
+      <div className="flex border-b border-theme-border overflow-x-auto gap-2 pb-1 scrollbar-none">
+        <button
+          onClick={() => setChartCollapsed(prev => !prev)}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+            chartCollapsed
+              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 shadow-[0_0_15px_rgba(34,197,94,0.15)] font-extrabold'
+              : 'border-transparent text-theme-text-muted hover:text-theme-text hover:bg-white/5'
+          }`}
+          title={chartCollapsed ? 'Expand Chart' : 'Collapse Chart'}
+        >
+          {chartCollapsed ? (
+            <ChevronUp className="w-4 h-4" />
+          ) : (
+            <ChevronDown className="w-4 h-4" />
+          )}
+          <span className="hidden sm:inline">{chartCollapsed ? 'Expand' : 'Collapse'}</span>
+        </button>
+      </div>
+
+      {/* View Mode Toggle */}
+      <div className="flex border-b border-theme-border overflow-x-auto gap-2 pb-1 scrollbar-none">
+        {['delivery', 'consumption'].map((mode: 'delivery' | 'consumption') => {
+          const isActive = viewMode === mode;
+          const Label = mode === 'delivery' ? 'Fuel Delivery' : 'Truck Consumption';
+          return (
+            <button
+              key={mode}
+              onClick={() => setViewMode(mode)}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border ${
+                isActive
+                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 shadow-[0_0_15px_rgba(34,197,94,0.15)] font-extrabold'
+                  : 'border-transparent text-theme-text-muted hover:text-theme-text hover:bg-white/5'
+              }`}
+            >
+              {mode === 'delivery' ? (
+                <Fuel className="w-4 h-4" />
+              ) : (
+                <Truck className="w-4 h-4" />
+              )}
+              <span className="hidden sm:inline">{Label}</span>
             </button>
           );
         })}
@@ -1114,6 +1392,16 @@ export default function StationDashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Station Report"
+          filename={exportData?.filename || 'station-report'}
+          onExport={handleExport}
+        />
       )}
     </div>
   );

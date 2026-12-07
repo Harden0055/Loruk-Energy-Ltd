@@ -1,13 +1,13 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { 
-  useCustomers, 
-  useDeliveries, 
-  usePayments, 
-  useAdjustments, 
-  createDelivery, 
-  createPayment, 
+import {
+  useCustomers,
+  useDeliveries,
+  usePayments,
+  useAdjustments,
+  createDelivery,
+  createPayment,
   createAdjustment,
-  updateAdjustment, 
+  updateAdjustment,
   updateCustomer,
   useCustomerStations
 } from '../lib/db';
@@ -17,6 +17,7 @@ import {
   useInvoicePayments,
   useProducts,
   useAdjustmentReasons,
+  useStations,
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment } from '../types';
@@ -39,7 +40,9 @@ import {
   Search, 
   FileText,
   Wallet,
-  X
+  X,
+  Building2,
+  MapPin
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -60,7 +63,9 @@ import {
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { QuickAddCustomerStationModal as QuickAddStationModal, QuickAddProductModal, QuickAddAdjustmentReasonModal } from '../components/QuickAddModal';
+import { stationNameMatches } from '../lib/stationSeed';
 
 
 // Custom tooltip for the daily fuel-rate chart: rates per product plus the
@@ -82,9 +87,10 @@ const RateTooltipContent = ({ active, payload, label }: any) => {
 interface CustomerDashboardProps {
   customerId: string;
   onBack: () => void;
+  onNavigateToStation?: (id: string, name: string) => void;
 }
 
-export default function CustomerDashboard({ customerId, onBack }: CustomerDashboardProps) {
+export default function CustomerDashboard({ customerId, onBack, onNavigateToStation }: CustomerDashboardProps) {
   const { user } = useAuth();
   const { customers } = useCustomers();
   const { deliveries } = useDeliveries();
@@ -93,6 +99,9 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
   const { invoices } = useDailyInvoices();
   const { payments: invoicePaymentsList } = useInvoicePayments();
   const { data: products } = useProducts();
+  const { stations: allStations } = useStations();
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
 
   const uniqueProducts = useMemo(() => {
     return Object.values(
@@ -427,10 +436,35 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
   const timelineEvents = useMemo(() => {
     const rawTransactions = [
       ...customerDeliveries.map(d => {
+        // Resolve the station(s) for the STATION column. Multi-station
+        // deliveries use their entry breakdown; single deliveries use their
+        // stored station, with a single-station customer absorbing untagged
+        // legacy records.
+        const entryStations = (d.stationEntries || [])
+          .map((se, idx) => {
+            const st = customerStations.find(s => s.id === se.stationId)
+              || customerStations.find(s => stationNameMatches(s.name, se.stationName))
+              || customerStations[Math.min(idx, Math.max(customerStations.length - 1, 0))];
+            if (st) return { id: st.id, name: st.name };
+            if (se.stationName) return { id: se.stationId || '', name: se.stationName };
+            return null;
+          })
+          .filter((x): x is { id: string; name: string } => !!x);
+
         const baseDesc = d.stationEntries && d.stationEntries.length > 1
-          ? `Delivered ${d.litres.toLocaleString()}L across ${d.stationEntries.length} stations: ` + d.stationEntries.map(se => `${se.stationName || 'Station'} ${se.litres.toLocaleString()}L`).join(', ')
+          ? `Delivered ${d.litres.toLocaleString()}L across ${d.stationEntries.length} stations: ` + d.stationEntries.map((se, idx) => `${entryStations[idx]?.name || 'Station'} ${se.litres.toLocaleString()}L`).join(', ')
           : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000}L split` : ['lpg', 'lubricant'].some(str => d.productType.toLowerCase().includes(str)) ? `Delivered ${d.productType}` : `Delivered ${d.litres.toLocaleString()}L of ${d.productType}`;
         const deliveryMargin = (d.litres || 0) * marginForDelivery(d);
+
+        let stationName = entryStations.map(s => s.name).join(', ');
+        let stationId = entryStations[0]?.id || '';
+        if (!stationName) {
+          const ownStation = customerStations.find(s => s.id === d.stationId)
+            || customerStations.find(s => stationNameMatches(s.name, d.stationName));
+          const fallback = ownStation || (customerStations.length === 1 ? customerStations[0] : undefined);
+          stationName = fallback?.name || d.stationName || '';
+          stationId = d.stationId || fallback?.id || '';
+        }
         return {
           id: `del-${d.id}`,
           date: d.date,
@@ -441,6 +475,9 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
           amount: d.totalAmount, 
           val: d.totalAmount,
           createdBy: d.createdBy || 'System',
+          stationName,
+          stationId,
+          stationLinks: entryStations,
           sortOrder: 1
         };
       }),
@@ -546,7 +583,7 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
     });
 
     return sortStrategy === 'newest' ? [...filtered].reverse() : filtered;
-  }, [customerDeliveries, customerPayments, customerAdjustments, filterType, searchTerm, startDate, endDate, customer, sortStrategy]);
+  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy]);
 
   // Automated background synchronization so stored customer.balance matches calculated balance
   useEffect(() => {
@@ -861,6 +898,75 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
     }
   };
 
+  const openExportDialog = () => {
+    if (!customer) return;
+    const headers = ['Date', 'Transaction Type', 'Description', 'Amount (KES)', 'Closing Balance (KES)'];
+    const eventsSorted = [...timelineEvents].sort((a, b) => {
+      const dA = new Date(a.date);
+      const dB = new Date(b.date);
+      const keyA = dA.getFullYear() * 10000 + (dA.getMonth() + 1) * 100 + dA.getDate();
+      const keyB = dB.getFullYear() * 10000 + (dB.getMonth() + 1) * 100 + dB.getDate();
+      if (keyA !== keyB) return keyA - keyB;
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return (a.createdAt || a.date) - (b.createdAt || b.date);
+    });
+    const rows = eventsSorted.map(e => [
+      format(e.date, 'yyyy-MM-dd'),
+      e.title,
+      e.description,
+      e.type === 'opening'
+        ? e.amount.toFixed(2)
+        : `${e.type === 'delivery' || (e.type === 'adjustment' && e.title.includes('Debit')) ? '+' : '-'}${e.amount.toFixed(2)}`,
+      e.balanceAfter.toFixed(2)
+    ]);
+    setExportData({ headers, rows, filename: `Statement_${customer.customerId}_${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv') => {
+    if (fmt === 'pdf') {
+      await handleExportStatement();
+      return;
+    }
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (fmt === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    const tableHtml = `
+      <html>
+        <head><meta charset="utf-8"></head>
+        <body>
+          <table border="1">
+            <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+            <tbody>
+              ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${filename}.xls`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Submit handers for quick operations
   // Build one station entry from the current form values (shared by next/prev/save).
   const buildDeliveryEntryFromForm = () => {
@@ -869,7 +975,13 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
     if (!isSplit && ((!isNonLiquid && !deliveryLitres) || !deliveryAmount)) return null;
     if (isSplit && (!deliveryLitres || !deliverySuperAmount || !deliveryDieselAmount)) return null;
 
-    const selectedStation = customerStations.find(s => s.id === deliveryStationId);
+    const selectedStation =
+      customerStations.find(s => s.id === deliveryStationId) ||
+      (customerStations.length === 1 ? customerStations[0] : undefined);
+    if (customerStations.length > 0 && !selectedStation) {
+      // Every page of a multi-station delivery must be tied to a station.
+      return null;
+    }
     let litres = isNonLiquid ? 0 : (parseFloat(deliveryLitres) || 0);
     let amt = parseFloat(deliveryAmount) || 0;
     const entry: {
@@ -987,7 +1099,7 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
   // "Next Station →": keep the current station on its page and open the next page.
   const handleNextStationPage = () => {
     if (!commitCurrentDeliveryPage()) {
-      alert('Please fill in the current station details before moving to the next one');
+      alert('Please select a filling station and fill in the current station details before moving to the next one');
       return;
     }
     setDeliveryPageIndex(i => i + 1);
@@ -1004,6 +1116,13 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
   const handleAddDelivery = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customer) return;
+
+    // A delivery can only be recorded against a filling station. Customers
+    // created before stations existed must add one from the form first.
+    if (customerStations.length === 0) {
+      alert('Add at least one filling station for this customer before recording a delivery.');
+      return;
+    }
 
     // Commit the page currently in the form, if it's valid
     const currentEntry = buildDeliveryEntryFromForm();
@@ -1062,7 +1181,15 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
   // saved values back into the form — blank when on a fresh trailing page.
   useEffect(() => {
     if (activeModal !== 'delivery') return;
-    loadDeliveryPageIntoForm(deliveryPages[deliveryPageIndex]);
+    const entry = deliveryPages[deliveryPageIndex];
+    loadDeliveryPageIntoForm(entry);
+    // A fresh page pre-selects the next station that is not already used, so a
+    // multi-station delivery can never save a page with a blank station.
+    if (!entry && customerStations.length > 0) {
+      const used = new Set(deliveryPages.map(p => p.stationId).filter(Boolean));
+      const next = customerStations.find(s => !used.has(s.id)) || customerStations[0];
+      setDeliveryStationId(next.id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deliveryPageIndex, activeModal]);
 
@@ -1268,16 +1395,42 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
             <span>Adjust</span>
           </button>
           <button
-            onClick={handleExportStatement}
+            onClick={openExportDialog}
             className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
             id="btn-customer-dash-export-pdf"
-            title="Download statement PDF"
+            title="Export customer statement"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export Statement</span>
           </button>
         </div>
       </div>
+
+      {/* Filling Stations strip — every station belonging to this customer is a
+          one-click hyperlink to its own delivery ledger, even before any
+          delivery has been recorded against it. */}
+      {customerStations.length > 0 && (
+        <div className="glass-panel border border-white/[0.08] bg-[#000000] rounded-xl px-3.5 py-2.5 shadow-sm flex items-center gap-2 flex-wrap">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-theme-text-muted flex items-center gap-1.5 shrink-0">
+            <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+            Stations ({customerStations.length})
+          </span>
+          {[...customerStations]
+            .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+            .map(st => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => onNavigateToStation?.(st.id, st.name)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300 text-xs font-semibold transition-colors cursor-pointer"
+                title={`Open ${st.name} delivery ledger`}
+              >
+                {st.location ? <MapPin className="w-3 h-3" /> : null}
+                {st.name}
+              </button>
+            ))}
+        </div>
+      )}
 
       {verificationNotice && (
         <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-white/[0.03] border border-white/10 text-xs font-mono text-slate-200 animate-fade-in shadow-sm">
@@ -1740,7 +1893,7 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
               <tr className="modern-tr">
                 <th className="modern-th">Date & Time</th>
                 <th className="modern-th">Activity</th>
-                <th className="modern-th">Description</th>
+                <th className="modern-th">Station</th>
                 <th className="modern-th text-right">Amount</th>
                 <th className="modern-th text-right">Closing Balance</th>
               </tr>
@@ -1805,6 +1958,34 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
                       </td>
                       <td className="px-4 sm:px-6 py-3.5 text-xs sm:text-sm font-medium text-theme-text-muted max-w-[200px] sm:max-w-[280px]" title={e.description}>
                         <span className="truncate block">{e.description}</span>
+                      </td>
+                      <td className="px-4 sm:px-6 py-3.5 text-sm text-theme-text">
+                        {e.type === 'delivery' && e.stationName ? (
+                          e.stationLinks && e.stationLinks.length > 1 ? (
+                            <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+                              {e.stationLinks.map((st, i) => (
+                                <button
+                                  key={`${st.id}-${i}`}
+                                  onClick={() => onNavigateToStation?.(st.id, st.name)}
+                                  className="hover:underline text-emerald-400 hover:text-emerald-300 text-sm font-semibold cursor-pointer focus:outline-none"
+                                  title={`Open ${st.name} dashboard`}
+                                >
+                                  {st.name}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <button 
+                              onClick={() => onNavigateToStation?.(e.stationId || '', e.stationName)}
+                              className="hover:underline text-emerald-400 hover:text-emerald-300 text-sm font-semibold cursor-pointer focus:outline-none"
+                              title="Open station dashboard"
+                            >
+                              {e.stationName}
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-theme-text-muted/60">–</span>
+                        )}
                       </td>
                       <td className="px-4 sm:px-6 py-3.5 text-right font-mono font-bold text-sm whitespace-nowrap tabular-nums">
                         {isOpening ? (
@@ -1993,7 +2174,7 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Filling Station</label>
+                  <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Filling Station *</label>
                   <select
                     value={deliveryStationId}
                     onChange={e => {
@@ -2006,7 +2187,7 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
                     className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg text-white font-semibold cursor-pointer outline-none hover:border-violet-500 hover:text-violet-300 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 shadow-sm transition-colors"
                   >
                     {customerStations.length === 0 && (
-                      <option value="" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">No stations — uses customer margin</option>
+                      <option value="" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">No stations yet — choose "+ Add New Station..."</option>
                     )}
                     {customerStations.map(s => (
                       <option key={s.id} value={s.id} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
@@ -2456,6 +2637,16 @@ export default function CustomerDashboard({ customerId, onBack }: CustomerDashbo
         onClose={() => setShowAddReasonModal(false)}
         onCreated={(reason) => setAdjustReason(reason)}
       />
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Customer Statement"
+          filename={exportData?.filename || 'statement'}
+          onExport={handleExport}
+        />
+      )}
     </div>
   );
 }

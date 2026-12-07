@@ -14,13 +14,19 @@ import Trucks from './pages/Trucks';
 import Customers from './pages/Customers';
 import Reports from './pages/Reports';
 import CustomerDashboard from './pages/CustomerDashboard';
+import CustomerStationDashboard from './pages/CustomerStationDashboard';
 import StationDashboard from './pages/StationDashboard';
 import Settings from './pages/Settings';
 import Stations from './pages/Stations';
+import Invoices from './pages/Invoices';
+import DeliveryNotes from './pages/DeliveryNotes';
 import Products from './pages/Products';
 import AIAssistant from './pages/AIAssistant';
 import ProfileDrawer from './components/ProfileDrawer';
 import FireLEIcon from './components/FireLEIcon';
+import StationSeeder from './components/StationSeeder';
+import DeliveryStationBackfill from './components/DeliveryStationBackfill';
+import DeliveryDocumentBackfill from './components/DeliveryDocumentBackfill';
 import { Fuel, LogIn, RefreshCcw, Printer, Menu, AlertTriangle, User, PanelLeft, Moon, Sun } from 'lucide-react';
 import { format } from 'date-fns';
 import { useProducts, addProduct, deleteProduct } from './lib/operationsDb';
@@ -39,7 +45,7 @@ import FuelProducts from './pages/fuelsuite/FuelProducts';
 import FuelProfit from './pages/fuelsuite/FuelProfit';
 import { FuelStationProvider } from './pages/fuelsuite/fuelStationContext';
 
-type Page = 'dashboard' | 'operations' | 'deliveries' | 'payments' | 'ledger' | 'fleet' | 'trucks' | 'customers' | 'reports' | 'customerDashboard' | 'truckDashboard' | 'stationDashboard' | 'settings' | 'stations' | 'products' | 'assistant'
+type Page = 'dashboard' | 'operations' | 'deliveries' | 'payments' | 'ledger' | 'fleet' | 'trucks' | 'customers' | 'customerStations' | 'reports' | 'customerDashboard' | 'truckDashboard' | 'stationDashboard' | 'customerStationDashboard' | 'settings' | 'stations' | 'products' | 'assistant' | 'invoices' | 'deliveryNotes'
   | 'fuelHome' | 'fuelDaily' | 'fuelSales' | 'fuelPurchases' | 'fuelExpenses' | 'fuelDebts' | 'fuelPaidDebts' | 'fuelPayments' | 'fuelSetup' | 'fuelProducts' | 'fuelProfit';
 
 function AuthenticatedApp() {
@@ -138,8 +144,8 @@ function AuthenticatedApp() {
   ) => {
     const customerId = params?.customerId !== undefined ? params.customerId : (page === 'customerDashboard' ? selectedCustomerId : null);
     const truckReg = params?.truckReg !== undefined ? params.truckReg : (page === 'truckDashboard' ? selectedTruckReg : null);
-    const stationId = params?.stationId !== undefined ? params.stationId : (page === 'stationDashboard' ? selectedStationId : null);
-    const stationName = params?.stationName !== undefined ? params.stationName : (page === 'stationDashboard' ? selectedStationName : null);
+    const stationId = params?.stationId !== undefined ? params.stationId : (page === 'stationDashboard' || page === 'customerStationDashboard' ? selectedStationId : null);
+    const stationName = params?.stationName !== undefined ? params.stationName : (page === 'stationDashboard' || page === 'customerStationDashboard' ? selectedStationName : null);
     
     if (params?.station) {
       setSelectedStation(params.station);
@@ -183,6 +189,9 @@ function AuthenticatedApp() {
   return (
     <div className="flex h-screen bg-[#000000] text-theme-text font-sans overflow-hidden transition-colors relative">
       <OfflineIndicator />
+      <StationSeeder />
+      <DeliveryStationBackfill />
+      <DeliveryDocumentBackfill />
 
       {/* Mobile Sidebar Overlay */}
       {isMobileMenuOpen && (
@@ -279,7 +288,7 @@ function AuthenticatedApp() {
               </button>
 
               <h1 className="text-2xl md:text-3xl font-extrabold capitalize tracking-tight text-slate-200">
-                {currentPage === 'customerDashboard' ? 'Customer Profile' : currentPage === 'truckDashboard' && selectedTruckReg ? `Dashboard: ${selectedTruckReg}` : currentPage === 'stationDashboard' ? (selectedStationName ? `Station Dashboard: ${selectedStationName}` : 'Station Dashboard') : currentPage.replace(/([A-Z])/g, ' $1').trim()}
+                {currentPage === 'customerDashboard' ? 'Customer Profile' : currentPage === 'truckDashboard' && selectedTruckReg ? `Dashboard: ${selectedTruckReg}` : currentPage === 'stationDashboard' ? (selectedStationName ? `Station Dashboard: ${selectedStationName}` : 'Station Dashboard') : currentPage === 'customerStationDashboard' ? (selectedStationName ? `Station: ${selectedStationName}` : 'Customer Station') : currentPage.replace(/([A-Z])/g, ' $1').trim()}
               </h1>
             </div>
           </div>
@@ -360,10 +369,15 @@ function AuthenticatedApp() {
                 onViewCustomer={(id) => {
                   navigateTo('customerDashboard', { customerId: id });
                 }}
+                onViewStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
                 initialAction={pageParams?.action}
                 initialFilter={pageParams?.filter}
               />
             )}
+            {currentPage === 'deliveryNotes' && <DeliveryNotes />}
+            {currentPage === 'invoices' && <Invoices initialTab={pageParams?.tab} />}
             {currentPage === 'payments' && (
               <Payments 
                 onViewCustomer={(id) => {
@@ -416,8 +430,22 @@ function AuthenticatedApp() {
                   navigateTo('customerDashboard', { customerId: id });
                 }}
                 onNavigate={(p) => navigateTo(p as Page)}
+                onNavigateToCustomerStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
                 initialAction={pageParams?.action}
                 initialFilter={pageParams?.filter}
+              />
+            )}
+            {currentPage === 'customerStations' && (
+              <Stations
+                initialAction={pageParams?.action}
+                onNavigateToStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
+                onNavigateToCustomerStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
               />
             )}
             {currentPage === 'customerDashboard' && (
@@ -426,6 +454,22 @@ function AuthenticatedApp() {
                 onBack={() => {
                   window.history.back();
                 }} 
+                onNavigateToStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
+              />
+            )}
+            {currentPage === 'customerStationDashboard' && (
+              <CustomerStationDashboard
+                stationId={selectedStationId}
+                stationName={selectedStationName}
+                onBack={() => window.history.back()}
+                onNavigateToStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
+                onNavigateToCustomer={(id) => {
+                  navigateTo('customerDashboard', { customerId: id });
+                }}
               />
             )}
             {currentPage === 'reports' && <Reports />}
@@ -433,7 +477,11 @@ function AuthenticatedApp() {
             {currentPage === 'settings' && <Settings />}
             {currentPage === 'stations' && (
               <Stations 
+                initialAction={pageParams?.action}
                 onNavigateToStation={(id, name) => {
+                  navigateTo('stationDashboard', { stationId: id, stationName: name });
+                }}
+                onNavigateToCustomerStation={(id, name) => {
                   navigateTo('stationDashboard', { stationId: id, stationName: name });
                 }}
               />

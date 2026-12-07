@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { 
   LayoutDashboard, 
   Users, 
@@ -46,6 +46,7 @@ import {
 import { useAuth } from '../lib/auth';
 import { cn } from '../lib/utils';
 import { useTheme } from '../lib/theme';
+import { useCustomers, useCustomerStations } from '../lib/db';
 import FireLEIcon from './FireLEIcon';
 export interface SubPageItem {
   id: string;
@@ -86,6 +87,29 @@ export default function Sidebar({
 }: SidebarProps) {
   const { user, logout } = useAuth();
   const { colorMode, toggleColorMode } = useTheme();
+  const { stations: allCustomerStations = [] } = useCustomerStations();
+  const { customers } = useCustomers();
+
+  // Every customer filling station becomes its own sidebar shortcut to its
+  // dashboard. Badged with the customer ID so duplicate names (e.g. two
+  // "Off Court" stations) stay distinguishable.
+  const customerStationLinks = useMemo<SubPageItem[]>(() => {
+    const customerById = new Map(customers.map(c => [c.id, c]));
+    return [...allCustomerStations]
+      .sort((a, b) => {
+        const ca = customerById.get(a.customerId)?.name || '';
+        const cb = customerById.get(b.customerId)?.name || '';
+        return ca.localeCompare(cb) || (a.name || '').localeCompare(b.name || '');
+      })
+      .map(s => ({
+        id: `cs-${s.id}`,
+        label: s.name || 'Station',
+        icon: MapPin,
+        page: 'stationDashboard',
+        params: { stationId: s.id, stationName: s.name },
+        badge: customerById.get(s.customerId)?.customerId || undefined
+      }));
+  }, [allCustomerStations, customers]);
 
   // Click-only expansion state (no hover expansion)
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -114,6 +138,7 @@ export default function Sidebar({
       subPages: [
         { id: 'del-all', label: 'All Fuel Deliveries', icon: Truck, page: 'deliveries' },
         { id: 'del-new', label: 'Record New Delivery', icon: PlusCircle, page: 'deliveries', params: { action: 'add' }, badge: 'ACTION' },
+        { id: 'del-notes', label: 'Delivery Notes', icon: FileText, page: 'deliveryNotes' },
         { id: 'del-splits', label: 'Diesel & Super Splits', icon: Fuel, page: 'deliveries', params: { filter: 'split' } },
         { id: 'del-audit', label: 'Reconciliation Logs', icon: CheckCircle2, page: 'deliveries' },
       ]
@@ -129,6 +154,15 @@ export default function Sidebar({
         { id: 'pay-history', label: 'Receipts & Audit Trail', icon: History, page: 'payments' },
       ]
     },
+    {
+      id: 'invoices',
+      label: 'Invoices',
+      icon: Receipt,
+      subPages: [
+        { id: 'inv-all', label: 'All Invoices', icon: FileText, page: 'invoices' },
+        { id: 'inv-accounts', label: 'Payment Accounts', icon: CreditCard, page: 'invoices', params: { tab: 'accounts' }, badge: 'PAY' },
+      ]
+    },
     { 
       id: 'customers', 
       label: 'Customers', 
@@ -136,6 +170,8 @@ export default function Sidebar({
       subPages: [
         { id: 'cust-all', label: 'Customer Directory', icon: Users, page: 'customers' },
         { id: 'cust-new', label: 'Add New Customer', icon: PlusCircle, page: 'customers', params: { action: 'add' } },
+        { id: 'cust-stations', label: 'Manage Stations', icon: Building2, page: 'stations', badge: 'STATIONS' },
+        { id: 'cust-station-new', label: 'Add New Station', icon: PlusCircle, page: 'stations', params: { action: 'add' } },
         { id: 'cust-debtors', label: 'Debtors & Balances', icon: DollarSign, page: 'customers', params: { filter: 'debtors' }, badge: 'DEBTS' },
         { id: 'cust-statements', label: 'Customer Statements', icon: FileText, page: 'customers' },
       ]
@@ -190,6 +226,16 @@ export default function Sidebar({
         { id: 'st-all', label: 'All Stations Directory', icon: Building2, page: 'stations' },
         { id: 'st-ndalu', label: 'Ndalu Station Hub', icon: MapPin, page: 'stationDashboard', params: { stationId: 'ndalu', stationName: 'Ndalu' }, badge: 'NDALU' },
         { id: 'st-junction', label: 'Junction Station Hub', icon: MapPin, page: 'stationDashboard', params: { stationId: 'junction', stationName: 'Junction' }, badge: 'JUNCTION' },
+      ]
+    },
+    {
+      id: 'customerStations',
+      label: 'Station Dashboards',
+      icon: Building2,
+      badge: customerStationLinks.length > 0 ? String(customerStationLinks.length) : undefined,
+      subPages: [
+        { id: 'cs-manage', label: 'Manage All Stations', icon: Building2, page: 'stations' },
+        ...customerStationLinks
       ]
     },
     {
@@ -248,9 +294,11 @@ export default function Sidebar({
   // Helper to determine active parent
   const isParentActive = (parentId: string) => {
     if (currentPage === parentId) return true;
+    if (currentPage === 'deliveryNotes' && parentId === 'deliveries') return true;
     if (currentPage === 'customerDashboard' && parentId === 'customers') return true;
     if (currentPage === 'truckDashboard' && parentId === 'trucks') return true;
-    if (currentPage === 'stationDashboard' && parentId === 'stations') return true;
+    if (currentPage === 'stationDashboard' && (parentId === 'stations' || parentId === 'customerStations')) return true;
+    if (currentPage === 'customerStationDashboard' && parentId === 'customerStations') return true;
     if (parentId === 'fuelsuite') return currentPage.startsWith('fuel');
     return false;
   };
@@ -273,6 +321,12 @@ export default function Sidebar({
         return currentPage === 'stationDashboard' && currentStationName === sub.params.stationName;
       }
       return currentPage === 'stations';
+    }
+    if (parentId === 'customerStations') {
+      if (sub.params?.stationName) {
+        return (currentPage === 'stationDashboard' || currentPage === 'customerStationDashboard') && currentStationName === sub.params.stationName;
+      }
+      return currentPage === 'customerStations' || currentPage === 'stations';
     }
     if (parentId === 'customers' && sub.id === 'cust-statements') {
       return currentPage === 'customerDashboard';

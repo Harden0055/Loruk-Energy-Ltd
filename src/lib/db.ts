@@ -1,8 +1,9 @@
 import { collection, onSnapshot, query, addDoc, updateDoc, doc, deleteDoc, orderBy, getDocs, increment, setDoc } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import { Customer, CustomerStation, Delivery, Payment, FleetExpense, StationReport, Adjustment, Truck } from '../types';
+import { Customer, CustomerStation, Delivery, Payment, FleetExpense, StationReport, Adjustment, Truck, CustomerInvoice, DeliveryNote, PaymentAccount } from '../types';
 import { useState, useEffect } from 'react';
 import { useAuth } from './auth';
+import { rebuildCustomerInvoiceAllocations } from './documents';
 import { 
   isQuotaExceeded, markQuotaExceeded, getLocalCollection, addLocalDoc, updateLocalDoc, deleteLocalDoc
 } from './localDbFallback';
@@ -124,7 +125,8 @@ function useGenericDbCollection<T>(collectionName: string, sortField: string = '
     }
   }, [quotaExceeded, dataVersion]);
 
-  return { data, loading };
+  const refresh = () => setDataVersion(v => v + 1);
+  return { data, loading, refresh };
 }
 
 export function useDeliveries() {
@@ -143,8 +145,23 @@ export function useAdjustments() {
 }
 
 export function useCustomerStations() {
-  const { data, loading } = useGenericDbCollection<CustomerStation>('customer_stations', 'createdAt');
-  return { stations: data, loading };
+  const { data, loading, refresh } = useGenericDbCollection<CustomerStation>('customer_stations', 'createdAt');
+  return { stations: data, loading, refresh };
+}
+
+export function useCustomerInvoices() {
+  const { data, loading, refresh } = useGenericDbCollection<CustomerInvoice>('customer_invoices', 'invoiceDate');
+  return { invoices: data, loading, refresh };
+}
+
+export function useDeliveryNotes() {
+  const { data, loading, refresh } = useGenericDbCollection<DeliveryNote>('delivery_notes', 'deliveryDate');
+  return { notes: data, loading, refresh };
+}
+
+export function usePaymentAccounts() {
+  const { data, loading, refresh } = useGenericDbCollection<PaymentAccount>('payment_accounts', 'createdAt');
+  return { accounts: data, loading, refresh };
 }
 
 export function useFleetExpenses() {
@@ -305,6 +322,108 @@ export const createCustomer = async (data: Omit<Customer, 'id' | 'createdAt' | '
   );
 };
 
+export const createCustomerInvoice = async (data: Omit<CustomerInvoice, 'id' | 'createdAt' | 'updatedAt'>) => {
+  const payload = sanitizePayload({ ...data, createdAt: Date.now(), updatedAt: Date.now() });
+  return executeDbMutation(
+    'customer_invoices',
+    () => addDoc(collection(db, 'customer_invoices'), payload),
+    () => addLocalDoc('customer_invoices', payload),
+    'create',
+    undefined,
+    payload
+  );
+};
+
+export const updateCustomerInvoice = async (id: string, data: Partial<CustomerInvoice>) => {
+  const payload = sanitizePayload({ ...data, updatedAt: Date.now() });
+  return executeDbMutation(
+    'customer_invoices',
+    () => updateDoc(doc(db, 'customer_invoices', id), payload),
+    () => updateLocalDoc('customer_invoices', id, payload),
+    'update',
+    id,
+    payload
+  );
+};
+
+export const deleteCustomerInvoice = async (id: string) => {
+  return executeDbMutation(
+    'customer_invoices',
+    () => deleteDoc(doc(db, 'customer_invoices', id)),
+    () => deleteLocalDoc('customer_invoices', id),
+    'delete',
+    id
+  );
+};
+
+export const createDeliveryNote = async (data: Omit<DeliveryNote, 'id' | 'createdAt' | 'updatedAt'>) => {
+  const payload = sanitizePayload({ ...data, createdAt: Date.now(), updatedAt: Date.now() });
+  return executeDbMutation(
+    'delivery_notes',
+    () => addDoc(collection(db, 'delivery_notes'), payload),
+    () => addLocalDoc('delivery_notes', payload),
+    'create',
+    undefined,
+    payload
+  );
+};
+
+export const updateDeliveryNote = async (id: string, data: Partial<DeliveryNote>) => {
+  const payload = sanitizePayload({ ...data, updatedAt: Date.now() });
+  return executeDbMutation(
+    'delivery_notes',
+    () => updateDoc(doc(db, 'delivery_notes', id), payload),
+    () => updateLocalDoc('delivery_notes', id, payload),
+    'update',
+    id,
+    payload
+  );
+};
+
+export const deleteDeliveryNote = async (id: string) => {
+  return executeDbMutation(
+    'delivery_notes',
+    () => deleteDoc(doc(db, 'delivery_notes', id)),
+    () => deleteLocalDoc('delivery_notes', id),
+    'delete',
+    id
+  );
+};
+
+export const createPaymentAccount = async (data: Omit<PaymentAccount, 'id' | 'createdAt' | 'updatedAt'>) => {
+  const payload = sanitizePayload({ ...data, createdAt: Date.now(), updatedAt: Date.now() });
+  return executeDbMutation(
+    'payment_accounts',
+    () => addDoc(collection(db, 'payment_accounts'), payload),
+    () => addLocalDoc('payment_accounts', payload),
+    'create',
+    undefined,
+    payload
+  );
+};
+
+export const updatePaymentAccount = async (id: string, data: Partial<PaymentAccount>) => {
+  const payload = sanitizePayload({ ...data, updatedAt: Date.now() });
+  return executeDbMutation(
+    'payment_accounts',
+    () => updateDoc(doc(db, 'payment_accounts', id), payload),
+    () => updateLocalDoc('payment_accounts', id, payload),
+    'update',
+    id,
+    payload
+  );
+};
+
+export const deletePaymentAccount = async (id: string) => {
+  return executeDbMutation(
+    'payment_accounts',
+    () => deleteDoc(doc(db, 'payment_accounts', id)),
+    () => deleteLocalDoc('payment_accounts', id),
+    'delete',
+    id
+  );
+};
+
 export const createDelivery = async (data: Omit<Delivery, 'id' | 'updatedBy' | 'actionType'>, userEmail: string) => {
   const payload = sanitizePayload({
     ...data,
@@ -329,7 +448,7 @@ export const createPayment = async (data: Omit<Payment, 'id' | 'updatedBy' | 'ac
     updatedBy: userEmail,
     actionType: 'create' as const
   });
-  return executeDbMutation(
+  const result = await executeDbMutation(
     'payments',
     () => addDoc(collection(db, 'payments'), payload),
     () => addLocalDoc('payments', payload),
@@ -337,6 +456,12 @@ export const createPayment = async (data: Omit<Payment, 'id' | 'updatedBy' | 'ac
     undefined,
     payload
   );
+  try {
+    await rebuildCustomerInvoiceAllocations(data.customerId);
+  } catch (error) {
+    console.warn('Invoice allocation could not be rebuilt after payment', error);
+  }
+  return result;
 };
 
 export const createAdjustment = async (data: Omit<Adjustment, 'id' | 'updatedBy' | 'actionType'>, userEmail: string) => {

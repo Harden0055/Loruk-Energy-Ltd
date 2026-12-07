@@ -3,9 +3,11 @@ import { useCustomers, createCustomer, deleteCustomer, updateCustomer, createAdj
 import { formatCurrency, parseDateToTimestamp } from '../lib/utils';
 import { Search, Plus, Trash2, Pencil, AlertTriangle, X, ArrowUpDown, Eye, Truck, Download, RefreshCw, Check, MapPin, Users, Fuel, Coins, TrendingUp, Scale, FileText, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { Customer, CustomerStation } from '../types';
+import { stationNameMatches } from '../lib/stationSeed';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
+import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import {
   ResponsiveContainer,
   LineChart,
@@ -21,7 +23,6 @@ import {
 } from 'recharts';
 import { useAuth } from '../lib/auth';
 import { format } from 'date-fns';
-import Papa from 'papaparse';
 
 // Custom tooltip for the combined fuel-rate chart: rates per product plus the
 // histogram values (litres delivered, payments received) for the day.
@@ -42,11 +43,12 @@ const CombinedRateTooltip = ({ active, payload, label }: any) => {
 interface CustomersProps {
   onViewCustomer?: (id: string) => void;
   onNavigate?: (page: string) => void;
+  onNavigateToCustomerStation?: (id: string, name: string) => void;
   initialAction?: string;
   initialFilter?: string;
 }
 
-export default function Customers({ onViewCustomer, onNavigate, initialAction, initialFilter }: CustomersProps = {}) {
+export default function Customers({ onViewCustomer, onNavigate, onNavigateToCustomerStation, initialAction, initialFilter }: CustomersProps = {}) {
   const { customers, loading: customersLoading } = useCustomers();
   const { deliveries, loading: deliveriesLoading } = useDeliveries();
   const { payments, loading: paymentsLoading } = usePayments();
@@ -61,6 +63,8 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
   // columns and the combined PDF report (balances stay cumulative)
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
   // Index of the day currently hovered on the combined rate chart (for the full-date readout)
   const [hoveredRateIdx, setHoveredRateIdx] = useState<number | null>(null);
   const rangeStart = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : null;
@@ -142,81 +146,94 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
       purchasesByCustomer.set(c.id, 0);
       if (c.status === 'credit_risk') riskCount++;
     }
+    // Resolve the station a delivery/entry belongs to. Never guess between
+    // several stations: only an exact id/name match (or a customer's single
+    // station) counts.
+    const resolveStation = (custId: string, stationId?: string, stationName?: string) => {
+      const sts = stationsByCustomer.get(custId) || [];
+      return sts.find(s => s.id === stationId) ||
+        sts.find(s => stationNameMatches(s.name, stationName)) ||
+        (sts.length === 1 ? sts[0] : undefined);
+    };
+    const marginForStation = (custId: string, station: CustomerStation | undefined) =>
+      station ? (station.profitMargin || 0) : (customers.find(c => c.id === custId)?.profitMargin ?? 0);
+    // A legacy record may carry the literal word "Station" — never display it
+    // as if it were a real filling station.
+    const displayStationName = (name?: string) => {
+      const n = (name || '').trim();
+      return !n || ['station', '-', 'n/a'].includes(n.toLowerCase()) ? 'Unassigned' : n;
+    };
+    const addStationTotals = (
+      custId: string,
+      station: CustomerStation | undefined,
+      fallbackName: string,
+      entryLitres: number,
+      entryAmount: number
+    ) => {
+      let sm = stationSummaryByCustomer.get(custId);
+      if (!sm) { sm = []; stationSummaryByCustomer.set(custId, sm); }
+      const key = station?.id || `name:${fallbackName.trim().toLowerCase() || 'unassigned'}`;
+      const name = station?.name || fallbackName || 'Unassigned';
+      const existing = sm.find(x => x.key === key);
+      if (existing) {
+        existing.litres += entryLitres;
+        existing.amount += entryAmount;
+      } else {
+        sm.push({ key, name, litres: entryLitres, amount: entryAmount });
+      }
+    };
+    const addProfit = (custId: string, litresValue: number, station: CustomerStation | undefined) => {
+      const deliveryProfit = litresValue * marginForStation(custId, station);
+      profit += deliveryProfit;
+      profitByCustomer.set(custId, (profitByCustomer.get(custId) || 0) + deliveryProfit);
+    };
+
     for (const d of deliveries) {
       if (!inRange(d.date)) continue;
       litres += d.litres || 0;
       sales += d.totalAmount || 0;
       litresByCustomer.set(d.customerId, (litresByCustomer.get(d.customerId) || 0) + (d.litres || 0));
       purchasesByCustomer.set(d.customerId, (purchasesByCustomer.get(d.customerId) || 0) + (d.totalAmount || 0));
-      const sts = stationsByCustomer.get(d.customerId);
-      const st = sts?.find(s => s.id === d.stationId);
-      let margin = 0;
-      if (st) margin = st.profitMargin || 0;
-      else if (sts?.length === 1) margin = sts[0].profitMargin || 0;
-      else margin = customers.find(c => c.id === d.customerId)?.profitMargin ?? 0;
-      const deliveryProfit = (d.litres || 0) * margin;
-      profit += deliveryProfit;
-      profitByCustomer.set(d.customerId, (profitByCustomer.get(d.customerId) || 0) + deliveryProfit);
-      // Per-station delivered summary (litres + amount per station, range-filtered)
-      const stName = st?.name || d.stationName || 'Station';
-      let sm = stationSummaryByCustomer.get(d.customerId);
-      if (!sm) { sm = []; stationSummaryByCustomer.set(d.customerId, sm); }
-      const sKey = d.stationId || stName.toLowerCase();
-      const existing = sm.find(x => x.key === sKey);
-      if (existing) {
-        existing.litres += d.litres || 0;
-        existing.amount += d.totalAmount || 0;
+
+      const entries = d.stationEntries || [];
+      if (entries.length > 0) {
+        // Multi-station delivery: attribute each entry to its own station. The
+        // totals are never spread across the customer's other stations.
+        let allocatedLitres = 0;
+        let allocatedAmount = 0;
+        for (const entry of entries) {
+          const station = resolveStation(d.customerId, entry.stationId, entry.stationName);
+          const entryLitres = entry.litres || 0;
+          const entryAmount = entry.amount != null
+            ? entry.amount
+            : (d.litres > 0 ? (d.totalAmount || 0) * (entryLitres / d.litres) : 0);
+          allocatedLitres += entryLitres;
+          allocatedAmount += entryAmount;
+          addStationTotals(d.customerId, station, displayStationName(entry.stationName), entryLitres, entryAmount);
+          addProfit(d.customerId, entryLitres, station);
+        }
+        // If the entry breakdown does not cover the whole delivery, keep the
+        // remainder on the delivery's primary station — never divide it.
+        const residualLitres = (d.litres || 0) - allocatedLitres;
+        if (residualLitres > 0.0001) {
+          const station = resolveStation(d.customerId, d.stationId, d.stationName);
+          const residualAmount = (d.totalAmount || 0) - allocatedAmount;
+          addStationTotals(d.customerId, station, displayStationName(d.stationName), residualLitres, residualAmount > 0 ? residualAmount : 0);
+          addProfit(d.customerId, residualLitres, station);
+        }
       } else {
-        sm.push({ key: sKey, name: stName, litres: d.litres || 0, amount: d.totalAmount || 0 });
+        // Single-station delivery: the whole delivery belongs to the station
+        // that was recorded, with a single-station customer absorbing legacy
+        // untagged records.
+        const station = resolveStation(d.customerId, d.stationId, d.stationName);
+        addStationTotals(d.customerId, station, displayStationName(d.stationName), d.litres || 0, d.totalAmount || 0);
+        addProfit(d.customerId, d.litres || 0, station);
       }
     }
-    // Litres bucketed under a generic "Station" (deliveries logged before the
-    // customer's stations existed) are re-attributed to the customer's created
-    // stations: a single-station customer absorbs everything into that station
-    // and the "Station" row disappears; multi-station customers split it evenly
-    // with a 1,000 L minimum per receiving station — when the pool is too small
-    // to fund every station at 1,000 L, full 1,000 L shares go to as many
-    // stations as possible and the leftover folds into one station.
-    const MIN_STATION_SHARE = 1000;
-    for (const [custId, sm] of stationSummaryByCustomer) {
-      const sts = stationsByCustomer.get(custId) || [];
-      if (sts.length === 0) continue;
-      const createdIds = new Set(sts.map(s => s.id));
-      const createdNames = new Set(sts.map(s => (s.name || '').toLowerCase()));
-      const generic = sm.filter(e => !createdIds.has(e.key) && !createdNames.has((e.name || '').toLowerCase()));
-      if (generic.length === 0) continue;
-      const genLitres = generic.reduce((s, e) => s + e.litres, 0);
-      const genAmount = generic.reduce((s, e) => s + e.amount, 0);
-      for (const g of generic) {
-        const idx = sm.indexOf(g);
-        if (idx >= 0) sm.splice(idx, 1);
-      }
-      const ordered = [...sts].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-      const shares = ordered.map(() => 0);
-      if (ordered.length === 1 || genLitres < MIN_STATION_SHARE) {
-        shares[0] = genLitres;
-      } else {
-        const even = Math.floor(genLitres / ordered.length);
-        if (even >= MIN_STATION_SHARE) {
-          shares.fill(even);
-          shares[0] += genLitres - even * ordered.length; // leftover → one station gets more
-        } else {
-          const full = Math.floor(genLitres / MIN_STATION_SHARE);
-          for (let i = 0; i < full; i++) shares[i] = MIN_STATION_SHARE;
-          shares[0] += genLitres - full * MIN_STATION_SHARE;
-        }
-      }
-      ordered.forEach((st, i) => {
-        if (!(shares[i] > 0)) return;
-        const amt = genLitres > 0 ? genAmount * (shares[i] / genLitres) : 0;
-        const existing = sm.find(x => x.key === st.id);
-        if (existing) {
-          existing.litres += shares[i];
-          existing.amount += amt;
-        } else {
-          sm.push({ key: st.id, name: st.name || 'Station', litres: shares[i], amount: amt });
-        }
-      });
+    // Show the biggest station first; unassigned buckets (if any) stay visible
+    // so they can be corrected from the delivery edit form.
+    for (const sm of stationSummaryByCustomer.values()) {
+      sm.sort((a, b) => b.litres - a.litres);
     }
     for (const p of payments) {
       if (!inRange(p.date)) continue;
@@ -380,24 +397,66 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
     }
   };
 
-  const exportCustomers = () => {
-    const csv = Papa.unparse(filtered.map(c => ({
-        ID: c.customerId,
-        Name: c.name,
-        CreditLimit: c.creditLimit,
-        OpeningBalance: c.openingBalance,
-        ProfitMargin: c.profitMargin || 0,
-        ProfitMade: allCustomersKpi.profitByCustomer.get(c.id) || 0,
-        TotalLitres: allCustomersKpi.litresByCustomer.get(c.id) || 0,
-        Stations: (stationsByCustomerMap.get(c.id) || []).map(s => `${s.name} (K${s.profitMargin || 0}/L)`).join('; '),
-        Balance: getCustomerBalance(c),
-        Status: c.status
-    })));
-    const blob = new Blob([csv], { type: 'text/csv' });
+  const openExportDialog = () => {
+    const headers = ['ID', 'Name', 'Credit Limit', 'Opening Balance', 'Profit Margin', 'Profit Made', 'Total Litres', 'Stations', 'Balance', 'Status'];
+    const rows = filtered.map(c => [
+      c.customerId,
+      c.name,
+      String(c.creditLimit),
+      String(c.openingBalance),
+      String(c.profitMargin || 0),
+      String(allCustomersKpi.profitByCustomer.get(c.id) || 0),
+      String(allCustomersKpi.litresByCustomer.get(c.id) || 0),
+      (stationsByCustomerMap.get(c.id) || []).map(s => `${s.name} (K${s.profitMargin || 0}/L)`).join('; '),
+      String(getCustomerBalance(c)),
+      c.status
+    ]);
+    setExportData({ headers, rows, filename: `customers-${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportDialogOpen(true);
+  };
+
+  const handleExport = async (format: 'pdf' | 'xls' | 'csv') => {
+    if (!exportData) return;
+    const { headers, rows, filename } = exportData;
+
+    if (format === 'pdf') {
+      await handleExportAllCustomersPdf();
+      return;
+    }
+
+    if (format === 'csv') {
+      const csv = [headers, ...rows]
+        .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${filename}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    // XLS via HTML table
+    const tableHtml = `
+      <html>
+        <head><meta charset="utf-8"></head>
+        <body>
+          <table border="1">
+            <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+            <tbody>
+              ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+            </tbody>
+          </table>
+        </body>
+      </html>
+    `;
+    const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `customers-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+    link.download = `${filename}.xls`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -580,19 +639,12 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
           )}
         </div>
         <button 
-          onClick={exportCustomers}
+          onClick={openExportDialog}
           className="px-5 py-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg text-base font-semibold flex items-center gap-2 transition-colors cursor-pointer hover:border-emerald-400"
+          title="Export customers report"
         >
           <Download className="w-5 h-5" />
-          Export CSV
-        </button>
-        <button 
-          onClick={handleExportAllCustomersPdf}
-          className="px-5 py-2.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 rounded-lg text-base font-semibold flex items-center gap-2 transition-colors cursor-pointer hover:border-indigo-400"
-          title="Combined all-customers debits & credits report"
-        >
-          <FileText className="w-5 h-5" />
-          Export PDF
+          Export
         </button>
         <button 
           onClick={() => setIsAdding(true)}
@@ -797,21 +849,20 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
                 <th className="modern-th">Closing Balance</th>
                 <th className="modern-th">Total Purchases</th>
                 <th className="modern-th">Total Litres</th>
-                <th className="modern-th">Margin (KES/L)</th>
-                <th className="modern-th">Stations Delivered</th>
+                <th className="modern-th min-w-[240px]">Stations Delivered</th>
                 <th className="modern-th">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-blue-900">
               {loading ? (
                 <tr className="modern-tr">
-                  <td colSpan={10} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400 text-base">
+                  <td colSpan={9} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400 text-base">
                     Loading customers...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr className="modern-tr">
-                  <td colSpan={10} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400 text-base">
+                  <td colSpan={9} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400 text-base">
                     No customers found.
                   </td>
                 </tr>
@@ -863,32 +914,7 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
                       return l > 0 ? `${l.toLocaleString('en-US')} L` : <span className="text-gray-400">—</span>;
                     })()}
                   </td>
-                  <td className="modern-td font-mono">
-                    {(() => {
-                      const sts = stationsByCustomerMap.get(c.id) || [];
-                      if (sts.length === 0) {
-                        return (c.profitMargin || 0) > 0
-                          ? <span className="!text-[#059669] font-bold">{(c.profitMargin || 0).toLocaleString()}</span>
-                          : <span className="text-gray-400">—</span>;
-                      }
-                      if (sts.length === 1) {
-                        const m = sts[0].profitMargin || 0;
-                        return m > 0
-                          ? <span className="!text-[#059669] font-bold">{m.toLocaleString()}</span>
-                          : <span className="text-gray-400">—</span>;
-                      }
-                      return (
-                        <div className="space-y-0.5">
-                          {sts.map(s => (
-                            <div key={s.id} className="text-[10px] leading-tight !text-[#059669] font-semibold whitespace-nowrap">
-                              {s.name}: K{(s.profitMargin || 0).toLocaleString()}
-                            </div>
-                          ))}
-                        </div>
-                      );
-                    })()}
-                  </td>
-                  <td className="modern-td">
+                  <td className="modern-td min-w-[240px]">
                     {(() => {
                       const summary = [...(allCustomersKpi.stationSummaryByCustomer.get(c.id) || [])].sort((a, b) => b.litres - a.litres);
                       if (summary.length === 0) return <span className="text-gray-400">—</span>;
@@ -898,14 +924,33 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
                       const visible = isExpanded ? summary : summary.slice(0, VISIBLE_COUNT);
                       const hiddenCount = summary.length - VISIBLE_COUNT;
                       return (
-                        <div className="space-y-0.5">
-                          {visible.map(st => (
-                            <div key={st.key} className="text-[10px] leading-tight font-semibold whitespace-nowrap">
-                              <span className="!text-[#818CF8]">{st.name}</span>
-                              <span className="text-theme-text-muted"> · </span>
-                              <span className="font-mono text-theme-text">{st.litres.toLocaleString('en-US', { maximumFractionDigits: 2 })} L</span>
-                            </div>
-                          ))}
+                        <div className="space-y-1">
+                          {visible.map(st => {
+                            const isUnassigned = st.key.startsWith('name:');
+                            const isLinkable = !isUnassigned && !!onNavigateToCustomerStation;
+                            return (
+                              <div key={st.key} className="text-sm leading-snug font-semibold whitespace-nowrap">
+                                {isLinkable ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateToCustomerStation!(st.key, st.name)}
+                                    className="!text-emerald-400 hover:text-emerald-300 hover:underline font-semibold cursor-pointer focus:outline-none"
+                                    title={`Open ${st.name} dashboard`}
+                                  >
+                                    {st.name}
+                                  </button>
+                                ) : isUnassigned ? (
+                                  <span className="!text-amber-400" title="This delivery has no linked station yet — edit it from the Deliveries page to assign one">
+                                    {st.name}
+                                  </span>
+                                ) : (
+                                  <span className="!text-emerald-400">{st.name}</span>
+                                )}
+                                <span className="text-theme-text-muted"> · </span>
+                                <span className="font-mono text-theme-text">{st.litres.toLocaleString('en-US', { maximumFractionDigits: 2 })} L</span>
+                              </div>
+                            );
+                          })}
                           {summary.length > VISIBLE_COUNT && (
                             <button
                               type="button"
@@ -994,6 +1039,16 @@ export default function Customers({ onViewCustomer, onNavigate, initialAction, i
           </table>
         </div>
       </div>
+
+      {exportDialogOpen && (
+        <ExportFormatDialog
+          isOpen={exportDialogOpen}
+          onClose={() => setExportDialogOpen(false)}
+          title="Export Customers Report"
+          filename={exportData?.filename || 'customers'}
+          onExport={handleExport}
+        />
+      )}
     </div>
   );
 }
@@ -1016,6 +1071,27 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Filling stations queued while creating the customer. They are persisted
+  // right after the customer document is created (so we have its id).
+  const [pendingStations, setPendingStations] = useState<Array<{ name: string; location: string; margin: string }>>([]);
+  const [stName, setStName] = useState('');
+  const [stLocation, setStLocation] = useState('');
+  const [stMargin, setStMargin] = useState('');
+
+  const addPendingStation = () => {
+    const trimmed = stName.trim();
+    if (!trimmed) return;
+    if (pendingStations.some(s => s.name.toLowerCase() === trimmed.toLowerCase())) return;
+    setPendingStations(prev => [...prev, { name: trimmed, location: stLocation.trim(), margin: stMargin }]);
+    setStName('');
+    setStLocation('');
+    setStMargin('');
+  };
+
+  const removePendingStation = (name: string) => {
+    setPendingStations(prev => prev.filter(s => s.name !== name));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -1037,11 +1113,18 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
       return;
     }
 
+    // Every customer must have at least one filling station so deliveries are
+    // never saved against a blank station.
+    if (pendingStations.length === 0) {
+      setError('Add at least one filling station for this customer.');
+      return;
+    }
+
     setLoading(true);
     try {
       const opBal = Number(form.openingBalance) || 0;
       const initialBalance = form.openingBalanceType === 'advance' ? -opBal : opBal;
-      await createCustomer({ 
+      const createdRef: any = await createCustomer({ 
         customerId: trimmedId,
         name: trimmedName, 
         creditLimit: Number(form.creditLimit) || 0,
@@ -1054,6 +1137,24 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
         updatedBy: user?.email || 'system',
         actionType: 'create'
       });
+
+      // Persist any stations queued in this form against the new customer id.
+      const newCustomerId: string | undefined = createdRef?.id;
+      if (newCustomerId && pendingStations.length > 0) {
+        for (const st of pendingStations) {
+          try {
+            await createCustomerStation({
+              customerId: newCustomerId,
+              name: st.name,
+              location: st.location,
+              profitMargin: Number(st.margin) || 0,
+              profitable: true
+            });
+          } catch (stationErr) {
+            console.error('Failed to save station while creating customer', st, stationErr);
+          }
+        }
+      }
       onClose();
     } catch (err) {
       console.error(err);
@@ -1171,6 +1272,76 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
               />
               <p className="text-xs text-gray-500 mt-1">Applied to all of this customer's deliveries (dated back): litres × margin.</p>
             </div>
+
+            {/* Filling Stations (queued until the customer is saved) */}
+            <div className="border border-theme-border rounded-lg p-3 space-y-2.5 bg-sky-500/[0.02]">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-semibold text-sky-300 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4" /> Filling Stations
+                </label>
+                <span className="text-[10px] text-gray-500 font-bold">{pendingStations.length} station{pendingStations.length === 1 ? '' : 's'}</span>
+              </div>
+              <p className="text-[11px] text-gray-500 leading-relaxed">
+                Add the filling stations that belong to this customer. They appear in the delivery form, and each station gets its own delivery ledger.
+              </p>
+              {pendingStations.length > 0 && (
+                <div className="space-y-1.5">
+                  {pendingStations.map(st => (
+                    <div key={st.name} className="bg-sky-500/[0.04] border border-theme-border rounded-lg px-2 py-1.5 flex items-center gap-2">
+                      <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sky-100 text-sm font-semibold truncate">{st.name}</div>
+                        <div className="text-sky-200/70 text-[10px] truncate">
+                          {st.location || 'No location'} · Margin KES {(Number(st.margin) || 0).toLocaleString()}/L
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removePendingStation(st.name)}
+                        className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-md transition-colors cursor-pointer shrink-0"
+                        title="Remove station"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={stName}
+                  onChange={e => setStName(e.target.value)}
+                  placeholder="Station name e.g. Pako Filling Station"
+                  className="flex-1 min-w-0 px-2.5 py-2 glass-panel border border-theme-border rounded-lg text-theme-text text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={addPendingStation}
+                  className="p-2 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-lg transition-colors cursor-pointer shrink-0"
+                  title="Add station to the list"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={stLocation}
+                  onChange={e => setStLocation(e.target.value)}
+                  placeholder="Location e.g. Kitale"
+                  className="flex-1 min-w-0 px-2.5 py-2 glass-panel border border-theme-border rounded-lg text-theme-text text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={stMargin}
+                  onChange={e => setStMargin(e.target.value)}
+                  placeholder="Margin KES/L"
+                  className="w-28 px-2.5 py-2 glass-panel border border-theme-border rounded-lg text-theme-text text-sm font-mono shadow-sm focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+              </div>
+            </div>
           </div>
           <div className="px-6 py-4 bg-sky-500/5 dark:bg-sky-500/5 border-t border-theme-border flex justify-end gap-3">
             <button 
@@ -1244,6 +1415,7 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
         name: trimmed,
         location: newStationLocation.trim(),
         profitMargin: Number(newStationMargin) || 0,
+        profitable: true,
       });
       setNewStationName('');
       setNewStationLocation('');
@@ -1520,13 +1692,15 @@ function StationRow({ station }: StationRowProps) {
   const [name, setName] = useState(station.name || '');
   const [location, setLocation] = useState(station.location || '');
   const [margin, setMargin] = useState(station.profitMargin != null ? String(station.profitMargin) : '');
+  const [profitable, setProfitable] = useState(station.profitable ?? true);
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
 
   const dirty =
     name.trim() !== (station.name || '') ||
     location.trim() !== (station.location || '') ||
-    Number(margin) !== (station.profitMargin || 0);
+    Number(margin) !== (station.profitMargin || 0) ||
+    profitable !== (station.profitable ?? true);
 
   const handleSave = async () => {
     const trimmed = name.trim();
@@ -1541,6 +1715,7 @@ function StationRow({ station }: StationRowProps) {
         name: trimmed,
         location: location.trim(),
         profitMargin: Number(margin) || 0,
+        profitable,
       });
     } catch (err) {
       console.error(err);
@@ -1571,7 +1746,7 @@ function StationRow({ station }: StationRowProps) {
         <div className="flex-1 min-w-0">
           <div className="text-sky-100 text-sm font-semibold truncate">{station.name || 'Unnamed station'}</div>
           <div className="text-sky-200/70 text-[10px] truncate">
-            {station.location?.trim() ? station.location : 'No location'} · Margin KES {(station.profitMargin || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}/L
+            {station.location?.trim() ? station.location : 'No location'} · Margin KES {(station.profitMargin || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}/L · {station.profitable ?? true ? 'Profit on' : 'Profit off'}
           </div>
         </div>
         <button
@@ -1644,6 +1819,17 @@ function StationRow({ station }: StationRowProps) {
             title="Profit margin (KES per litre)"
             className="w-24 px-1.5 py-1 bg-transparent border-b border-transparent focus:border-sky-500 text-sky-100 text-sm font-mono text-right focus:outline-none"
           />
+          <div className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={profitable}
+              onChange={e => setProfitable(e.target.checked)}
+              className="w-3 h-3 bg-transparent border border-white/20 rounded cursor-pointer hover:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
+            />
+            <span className="text-gray-400/70 truncate">
+              {profitable ? 'Profit: litres × margin' : 'Profit off'}
+            </span>
+          </div>
         </div>
       </div>
       {rowError && <p className="text-[11px] text-red-500 pl-2">{rowError}</p>}

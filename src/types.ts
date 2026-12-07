@@ -71,6 +71,7 @@ export interface CustomerStation {
   name: string;
   location?: string;
   profitMargin: number;
+  profitable: boolean;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -86,6 +87,76 @@ export interface Payment {
   actionType: 'create' | 'update' | 'delete';
   receiptImage?: string;
   receiptText?: string;
+  /** Optional bank/M-Pesa/cash account the payment was received into. */
+  paymentAccountId?: string;
+  /** Oldest-first invoice settlement produced by this payment. */
+  allocations?: PaymentAllocation[];
+}
+
+export interface PaymentAllocation {
+  invoiceId: string;
+  invoiceNumber: number;
+  amount: number;
+}
+
+/** A main-app invoice generated automatically from a customer delivery. */
+export interface CustomerInvoice {
+  id?: string;
+  invoiceNumber: number;
+  deliveryId: string;
+  deliveryNoteNumber: string;
+  customerId: string;
+  customerName: string;
+  stationId?: string;
+  stationName?: string;
+  invoiceDate: number;
+  productType: string;
+  litres: number;
+  rate: number;
+  amount: number;
+  paidAmount: number;
+  balance: number;
+  status: 'PAID' | 'PARTIAL' | 'UNPAID';
+  paymentAccountId?: string;
+  notes?: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+/** Delivery note issued alongside an invoice for a delivery. */
+export interface DeliveryNote {
+  id?: string;
+  noteNumber: number;
+  noteNumberLabel: string;
+  deliveryId: string;
+  invoiceNumber: number;
+  customerId: string;
+  customerName: string;
+  stationId?: string;
+  stationName?: string;
+  deliveryDate: number;
+  productType: string;
+  litres: number;
+  rate: number;
+  amount: number;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+/** Bank / M-Pesa / cash account shown on invoices and selectable on payments. */
+export interface PaymentAccount {
+  id?: string;
+  label: string;
+  accountName: string;
+  bankName?: string;
+  branch?: string;
+  accountNumber?: string;
+  swiftCode?: string;
+  currency?: string;
+  mpesaNumber?: string;
+  isDefault?: boolean;
+  createdAt: number;
+  updatedAt?: number;
 }
 
 export interface Adjustment {
@@ -338,6 +409,9 @@ export interface StationInfo {
   stationId?: string;
   tradingAs?: string;
   poBox?: string;
+  margin?: number;  // Profit margin in KES per litre for this station
+  profitable?: boolean;  // When false the station is excluded from profit totals
+  customerId?: string;  // Associated customer ID
   createdAt: number;
   updatedAt?: number;
 }
