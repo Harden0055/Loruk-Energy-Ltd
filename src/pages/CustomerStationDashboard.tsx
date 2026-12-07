@@ -48,6 +48,8 @@ interface StationDeliveryRow {
   product: string;
   litres: number;
   rate: number;
+  /** Profit margin earned on this delivery = litres × station profit margin (KES). */
+  margin: number;
   amount: number;
   /** True when this row is a Super/Diesel split with usable PMS/AGO halves. */
   isSplit: boolean;
@@ -111,6 +113,10 @@ export default function CustomerStationDashboard({
     [stations, station]
   );
 
+  // Profit margin (KES per litre) this customer earns on this station's fuel
+  // while the station contributes to profit. Zero when the station is off-profit.
+  const marginPerLitre = station?.profitable !== false ? (station?.profitMargin || 0) : 0;
+
   // Build the station's delivery ledger. Handles three storage shapes:
   // 1. multi-station deliveries (stationEntries breakdown),
   // 2. single deliveries already tagged with this station,
@@ -138,6 +144,7 @@ export default function CustomerStationDashboard({
             product: e.productType || d.productType || '—',
             litres,
             rate: e.rate != null && e.rate > 0 ? e.rate : litres > 0 ? amount / litres : 0,
+            margin: litres * marginPerLitre,
             amount,
             isSplit,
             quantityLabel: isSplit
@@ -161,6 +168,7 @@ export default function CustomerStationDashboard({
         product: d.productType || '—',
         litres,
         rate: litres > 0 ? amount / litres : 0,
+        margin: litres * marginPerLitre,
         amount,
         isSplit,
         quantityLabel: isSplit
@@ -186,10 +194,11 @@ export default function CustomerStationDashboard({
   const totals = useMemo(() => {
     const totalLitres = rows.reduce((s, r) => s + r.litres, 0);
     const totalAmount = rows.reduce((s, r) => s + r.amount, 0);
+    const totalMargin = rows.reduce((s, r) => s + (r.margin || 0), 0);
     const avgRate = totalLitres > 0 ? totalAmount / totalLitres : 0;
     const profitable = station?.profitable !== false;
     const profit = profitable ? totalLitres * (station?.profitMargin || 0) : 0;
-    return { totalLitres, totalAmount, avgRate, profit, count: rows.length };
+    return { totalLitres, totalAmount, avgRate, profit, totalMargin, count: rows.length };
   }, [rows, station]);
 
   // Daily series for the chart (quantity bars + amount line).
@@ -251,6 +260,7 @@ export default function CustomerStationDashboard({
       const doc = new jsPDF();
 
       const totalAmount = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[5]).replace(/[^0-9.]/g, '')) || 0), 0);
+      const totalMargin = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[4]).replace(/[^0-9.]/g, '')) || 0), 0);
       const totalQty = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[3]).replace(/[^0-9.]/g, '')) || 0), 0);
 
       const currentY = await setupPdfHeader({
@@ -264,6 +274,7 @@ export default function CustomerStationDashboard({
         ].filter(Boolean),
         rightBoxLines: [
           { label: 'Total Quantity :', value: `${totalQty.toFixed(2)} L` },
+          { label: 'Total Margin :', value: `Ksh ${totalMargin.toLocaleString()}` },
           { label: 'Total Amount :', value: `Ksh ${totalAmount.toLocaleString()}` },
           { label: 'Records :', value: `${exportData.rows.length}` }
         ]
@@ -279,7 +290,7 @@ export default function CustomerStationDashboard({
         theme: 'grid',
         head: [headers],
         body: rows,
-        foot: [['', '', '', totalQty.toFixed(2), '', `Ksh ${totalAmount.toLocaleString()}`]],
+        foot: [['', '', '', totalQty.toFixed(2), `Ksh ${totalMargin.toLocaleString()}`, `Ksh ${totalAmount.toLocaleString()}`]],
         headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
         bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
         footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
@@ -297,13 +308,13 @@ export default function CustomerStationDashboard({
   };
 
   const openExportDialog = () => {
-    const header = ['Date', 'Description', 'Product', 'Quantity', 'Rate (KES/L)', 'Amount (KES)'];
+    const header = ['Date', 'Description', 'Product', 'Quantity', 'Margin (KES)', 'Amount (KES)'];
     const lines = filteredRows.map(r => [
       format(r.date, 'yyyy-MM-dd HH:mm'),
       r.description,
       r.product,
       r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
-      r.rate.toFixed(2),
+      r.margin.toFixed(2),
       r.amount.toFixed(2)
     ]);
     const stationLabel = (station?.name || 'station').replace(/\s+/g, '-');
@@ -551,7 +562,7 @@ export default function CustomerStationDashboard({
           <div>
             <h3 className="text-sm font-black text-theme-text tracking-tight">Station Delivery Ledger</h3>
             <p className="text-[11px] text-theme-text-muted">
-              Date · Description · Product · Quantity · Rate · Amount — {filteredRows.length} record{filteredRows.length === 1 ? '' : 's'}
+              Date · Description · Product · Quantity · Margin · Amount — {filteredRows.length} record{filteredRows.length === 1 ? '' : 's'}
             </p>
           </div>
           <div className="relative w-full sm:w-64">
@@ -573,7 +584,7 @@ export default function CustomerStationDashboard({
                 <th className="modern-th">Description</th>
                 <th className="modern-th">Product</th>
                 <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">Quantity</th>
-                <th className="modern-th text-right">Rate (KES/L)</th>
+                <th className="modern-th text-right">Margin (KES)</th>
                 <th className="modern-th text-right">Amount (KES)</th>
               </tr>
             </thead>
@@ -612,8 +623,8 @@ export default function CustomerStationDashboard({
                         </span>
                       )}
                     </td>
-                    <td className="modern-td text-right font-mono text-theme-text-muted">
-                      {r.rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <td className="modern-td text-right font-mono font-bold text-emerald-300">
+                      {r.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="modern-td text-right font-mono font-bold text-indigo-300">
                       {r.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -631,8 +642,8 @@ export default function CustomerStationDashboard({
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
                     {filteredRows.reduce((s, r) => s + r.litres, 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
                   </td>
-                  <td className="px-4 sm:px-6 py-3 text-right font-mono text-theme-text-muted">
-                    {rateLabel}/L
+                  <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
+                    {totals.totalMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-indigo-300">
                     {filteredRows.reduce((s, r) => s + r.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
