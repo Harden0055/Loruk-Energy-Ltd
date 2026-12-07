@@ -7,3 +7,16 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local editor / tool config
+.kilo/
+
+# Local dev helper scripts
+check_ts.bat
+run_server.bat
+tsc_check.js
+
+# Backups and scratch copies
+*.bak
+*.orig
+
