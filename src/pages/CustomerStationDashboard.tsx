@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
-import { useCustomerStations, useCustomers, useDeliveries } from '../lib/db';
+import { useCustomerStations, useCustomers, useDeliveries, useFleetExpenses } from '../lib/db';
 import { CustomerStation, Delivery } from '../types';
 import { formatCurrency, formatLitres } from '../lib/utils';
 import { stationNameMatches } from '../lib/stationSeed';
@@ -57,6 +57,15 @@ interface StationDeliveryRow {
   quantityLabel: string;
 }
 
+interface FleetFuelRow {
+  id: string;
+  date: number;
+  truck: string;
+  product: string;
+  quantity: number;
+  amount: number;
+}
+
 /** Convert stored split litres to the thousands figure used in the delivery
  *  forms ("7/3"). Current records store actual litres (7000), older records
  *  store the thousands figure directly (7) — normalise both. */
@@ -87,9 +96,13 @@ export default function CustomerStationDashboard({
   const { stations, loading: stationsLoading } = useCustomerStations();
   const { customers } = useCustomers();
   const { deliveries, loading: deliveriesLoading } = useDeliveries();
+  const { expenses: fleetExpenses = [] } = useFleetExpenses();
   const [search, setSearch] = useState('');
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportData, setExportData] = useState<{ headers: string[]; rows: any[][]; filename: string } | null>(null);
+  const [ledgerView, setLedgerView] = useState<'deliveries' | 'fleet'>('deliveries');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const station: CustomerStation | undefined = useMemo(() => {
     if (stationId) {
@@ -181,7 +194,15 @@ export default function CustomerStationDashboard({
   }, [deliveries, station, customerStations]);
 
   const filteredRows = useMemo(() => {
-    if (!search.trim()) return rows;
+    const inRange = (ts?: number) => {
+      const t = ts || 0;
+      const fromTs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : 0;
+      const toTs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : Infinity;
+      return t >= fromTs && t <= toTs;
+    };
+    if (!search.trim()) {
+      return rows.filter(r => inRange(r.date));
+    }
     const term = search.trim().toLowerCase();
     return rows.filter(
       r =>
@@ -189,22 +210,42 @@ export default function CustomerStationDashboard({
         r.description.toLowerCase().includes(term) ||
         format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
     );
-  }, [rows, search]);
+  }, [rows, search, dateFrom, dateTo]);
+
+  // Fleet fuelling at this station (truck fuel spend) — for the second ledger.
+  const fleetRows = useMemo(() => {
+    const fromTs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : 0;
+    const toTs = dateTo ? new Date(`${dateTo}T23:59:59`).getTime() : Infinity;
+    return (fleetExpenses || [])
+      .filter(f => stationNameMatches(f.station, station?.name || ''))
+      .filter(f => (f.date || 0) >= fromTs && (f.date || 0) <= toTs)
+      .sort((a, b) => (b.date || 0) - (a.date || 0))
+      .map(f => ({
+        id: f.id,
+        date: f.date,
+        truck: f.carRegistration || '—',
+        product: (f.product || f.station || 'Fleet fuel').toString(),
+        quantity: f.litres || 0,
+        amount: f.amount || 0,
+      }));
+  }, [fleetExpenses, dateFrom, dateTo]);
 
   const totals = useMemo(() => {
-    const totalLitres = rows.reduce((s, r) => s + r.litres, 0);
-    const totalAmount = rows.reduce((s, r) => s + r.amount, 0);
-    const totalMargin = rows.reduce((s, r) => s + (r.margin || 0), 0);
+    const totalLitres = filteredRows.reduce((s, r) => s + r.litres, 0);
+    const totalAmount = filteredRows.reduce((s, r) => s + r.amount, 0);
+    const totalMargin = filteredRows.reduce((s, r) => s + (r.margin || 0), 0);
     const avgRate = totalLitres > 0 ? totalAmount / totalLitres : 0;
     const profitable = station?.profitable !== false;
     const profit = profitable ? totalLitres * (station?.profitMargin || 0) : 0;
-    return { totalLitres, totalAmount, avgRate, profit, totalMargin, count: rows.length };
-  }, [rows, station]);
+    const fleetTotal = fleetRows.reduce((s, f) => s + (f.amount || 0), 0);
+    const fleetLitres = fleetRows.reduce((s, f) => s + (f.quantity || 0), 0);
+    return { totalLitres, totalAmount, avgRate, profit, totalMargin, count: filteredRows.length, fleetTotal, fleetLitres, fleetCount: fleetRows.length };
+  }, [filteredRows, fleetRows, station]);
 
   // Daily series for the chart (quantity bars + amount line).
   const chartData = useMemo(() => {
     const byDay = new Map<string, { key: string; label: string; litres: number; amount: number; ts: number }>();
-    for (const r of rows) {
+    for (const r of filteredRows) {
       if (!r.date) continue;
       const dt = new Date(r.date);
       const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -217,13 +258,13 @@ export default function CustomerStationDashboard({
       entry.amount += r.amount;
     }
     return Array.from(byDay.values()).sort((a, b) => a.ts - b.ts);
-  }, [rows]);
+  }, [filteredRows]);
 
-  const handleExport = async (format: 'pdf' | 'xls' | 'csv') => {
+  const handleExport = async (exportFormat: 'pdf' | 'xls' | 'csv') => {
     if (!exportData) return;
     const { headers, rows, filename } = exportData;
 
-    if (format === 'csv') {
+    if (exportFormat === 'csv') {
       const csv = [headers, ...rows]
         .map(cols => cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
         .join('\n');
@@ -234,7 +275,7 @@ export default function CustomerStationDashboard({
       link.download = `${filename}.csv`;
       link.click();
       URL.revokeObjectURL(url);
-    } else if (format === 'xls') {
+    } else if (exportFormat === 'xls') {
       const tableHtml = `
         <html>
           <head><meta charset="utf-8"></head>
@@ -255,42 +296,78 @@ export default function CustomerStationDashboard({
       link.download = `${filename}.xls`;
       link.click();
       URL.revokeObjectURL(url);
-    } else if (format === 'pdf') {
+    } else if (exportFormat === 'pdf') {
       const stationLabel = station?.name || 'Station';
-      const doc = new jsPDF();
+      const customerName = customer?.name || 'Customer';
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
-      const totalAmount = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[5]).replace(/[^0-9.]/g, '')) || 0), 0);
-      const totalMargin = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[4]).replace(/[^0-9.]/g, '')) || 0), 0);
-      const totalQty = exportData.rows.reduce((acc, r) => acc + (parseFloat(String(r[3]).replace(/[^0-9.]/g, '')) || 0), 0);
+      const deliveryProfit = filteredRows.reduce((s, r) => s + (r.margin || 0), 0);
+      const deliveryAmount = filteredRows.reduce((s, r) => s + r.amount, 0);
+      const deliveryQty = filteredRows.reduce((s, r) => s + r.litres, 0);
+      const fleetSpend = fleetRows.reduce((s, f) => s + (f.amount || 0), 0);
+      const fleetQty = fleetRows.reduce((s, f) => s + (f.quantity || 0), 0);
+      const netPosition = deliveryProfit - fleetSpend;
 
       const currentY = await setupPdfHeader({
         doc,
-        title: `STATION STATEMENT - ${stationLabel}`,
+        title: `STATION DELIVERIES & FLEET FUELLING REPORT - ${stationLabel}`,
         leftBoxLines: [
           'Loruk Energy Limited',
           `Station: ${stationLabel}`,
-          customer?.name ? `Customer: ${customer.name}` : '',
+          `Customer: ${customerName}`,
           'P.O BOX 342'
         ].filter(Boolean),
         rightBoxLines: [
-          { label: 'Total Quantity :', value: `${totalQty.toFixed(2)} L` },
-          { label: 'Total Margin :', value: `Ksh ${totalMargin.toLocaleString()}` },
-          { label: 'Total Amount :', value: `Ksh ${totalAmount.toLocaleString()}` },
-          { label: 'Records :', value: `${exportData.rows.length}` }
+          { label: 'Deliveries Profit :', value: `Ksh ${deliveryProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+          { label: 'Fleet Fueling :', value: `Ksh ${fleetSpend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
+          { label: 'Difference :', value: `Ksh ${netPosition.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` }
         ]
       });
 
+      // ---- Page 1: summary + bar chart (deliveries profit vs fleet fuelling per product)
       doc.setFontSize(10);
-      doc.setFont("helvetica", "bold");
-      doc.text('Deliveries Ledger:', 14, currentY);
-      doc.setFont("helvetica", "normal");
+      doc.setFont('helvetica', 'bold');
+      doc.text('Summary', 14, currentY + 8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text(`Customer deliveries profit (margin): Ksh ${deliveryProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 14, currentY + 13);
+      doc.text(`Customer deliveries billed amount: Ksh ${deliveryAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 14, currentY + 18);
+      doc.text(`Fleet fuelling spend at this station: Ksh ${fleetSpend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 14, currentY + 23);
+      doc.text(`Net position (profit less fleet fuelling): Ksh ${netPosition.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 14, currentY + 28);
 
+      const prodMap = new Map<string, { profit: number; spend: number }>();
+      filteredRows.forEach(r => { const p = r.product || '—'; const e = prodMap.get(p) || { profit: 0, spend: 0 }; e.profit += r.margin || 0; prodMap.set(p, e); });
+      fleetRows.forEach(f => { const p = f.product || '—'; const e = prodMap.get(p) || { profit: 0, spend: 0 }; e.spend += f.amount || 0; prodMap.set(p, e); });
+      const prodNames = Array.from(prodMap.keys());
+      const chartMax = Math.max(1, ...prodNames.map(p => Math.max(prodMap.get(p)!.profit, prodMap.get(p)!.spend)));
+      const chartLeft = 14;
+      const chartRight = 196;
+      const chartTop = 46;
+      const chartBottom = 100;
+      const slot = (chartRight - chartLeft - 10) / Math.max(1, prodNames.length);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('Deliveries profit vs fleet fuelling', 14, chartTop - 4);
+      prodNames.forEach((p, i) => {
+        const e = prodMap.get(p)!;
+        const x = chartLeft + i * slot;
+        const h1 = (e.profit / chartMax) * (chartBottom - chartTop);
+        const h2 = (e.spend / chartMax) * (chartBottom - chartTop);
+        if (h1 > 0.1) { doc.setFillColor(52, 211, 153); doc.rect(x, chartBottom - h1, slot * 0.32, h1, 'F'); }
+        if (h2 > 0.1) { doc.setFillColor(129, 140, 248); doc.rect(x + slot * 0.34, chartBottom - h2, slot * 0.32, h2, 'F'); }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.text(String(p).slice(0, 12), x, chartBottom + 4);
+      });
+
+      // ---- Page 2: deliveries ledger
+      doc.addPage();
       autoTable(doc, {
-        startY: currentY + 6,
+        startY: 25,
         theme: 'grid',
         head: [headers],
         body: rows,
-        foot: [['', '', '', totalQty.toFixed(2), `Ksh ${totalMargin.toLocaleString()}`, `Ksh ${totalAmount.toLocaleString()}`]],
+        foot: [['', '', '', deliveryQty.toFixed(2), `Ksh ${deliveryProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, `Ksh ${deliveryAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`]],
         headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
         bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
         footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
@@ -302,7 +379,41 @@ export default function CustomerStationDashboard({
       });
 
       const finalY = (doc as any).lastAutoTable.finalY + 10;
-      addPdfFooter(doc, finalY, stationLabel, 'P.O BOX 342');
+
+      // ---- Page 3: fleet fuelling
+      doc.addPage();
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Fleet Fuelling', 14, 20);
+      doc.setFont('helvetica', 'normal');
+      autoTable(doc, {
+        startY: 26,
+        theme: 'grid',
+        head: [['Date', 'Truck', 'Product', 'Quantity', 'Amount (KES)']],
+        body: fleetRows.map(f => [
+          format(f.date, 'yyyy-MM-dd HH:mm'),
+          f.truck,
+          f.product,
+          f.quantity.toFixed(2),
+          f.amount.toFixed(2)
+        ]),
+        foot: [[
+          '',
+          '',
+          '',
+          fleetQty.toFixed(2),
+          `Ksh ${fleetSpend.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        ]],
+        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
+        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
+        columnStyles: {
+          3: { halign: 'right' },
+          4: { halign: 'right' }
+        }
+      });
+      const finalY2 = (doc as any).lastAutoTable.finalY + 10;
+      addPdfFooter(doc, finalY2, stationLabel, 'P.O BOX 342');
       doc.save(`${filename}.pdf`);
     }
   };
@@ -452,8 +563,10 @@ export default function CustomerStationDashboard({
         </div>
       </div>
 
-      {/* KPI cards */}
+      {/* KPI cards — reflect the ledger currently shown below */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {ledgerView === 'deliveries' ? (
+          <>
         <div className="glass-panel rounded-xl p-4 border border-emerald-500/30 bg-emerald-500/[0.03]">
           <div className="flex justify-between items-start">
             <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Deliveries</p>
@@ -494,6 +607,47 @@ export default function CustomerStationDashboard({
             {station.profitable !== false ? 'litres × station margin' : 'weighted average'}
           </p>
         </div>
+        </>
+        ) : (
+          <>
+        <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Fleet Fuelling</p>
+            <Truck className="w-4 h-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-violet-400">{totals.fleetCount}</div>
+          <p className="text-[10px] text-theme-text-muted mt-1">fleet fills at this station</p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Fleet Quantity</p>
+            <Fuel className="w-4 h-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-violet-400">
+            {formatLitres(totals.fleetLitres)} <span className="text-xs">L</span>
+          </div>
+          <p className="text-[10px] text-theme-text-muted mt-1">litres fuelling</p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Fleet Spend</p>
+            <Coins className="w-4 h-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-violet-300">{formatCurrency(totals.fleetTotal)}</div>
+          <p className="text-[10px] text-theme-text-muted mt-1">fleet fuelling cost</p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Net Position</p>
+            <TrendingUp className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-amber-300">
+            {formatCurrency(totals.profit - totals.fleetTotal)}
+          </div>
+          <p className="text-[10px] text-theme-text-muted mt-1">profit less fleet fuelling</p>
+        </div>
+        </>
+        )}
       </div>
 
       {/* Chart */}
@@ -565,17 +719,48 @@ export default function CustomerStationDashboard({
               Date · Description · Product · Quantity · Margin · Amount — {filteredRows.length} record{filteredRows.length === 1 ? '' : 's'}
             </p>
           </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-text-muted" />
-            <input
-              type="text"
-              placeholder="Search product or date..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500 placeholder:text-theme-text-muted"
-            />
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2">
+              <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="px-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500" title="From date" />
+              <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="px-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500" title="To date" />
+            </div>
+            <div className="flex items-center gap-1 bg-white/[0.03] border border-theme-border rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => setLedgerView('deliveries')}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                  ledgerView === 'deliveries'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
+                }`}
+              >
+                Customer Deliveries
+              </button>
+              <button
+                type="button"
+                onClick={() => setLedgerView('fleet')}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                  ledgerView === 'fleet'
+                    ? 'bg-violet-500/15 text-violet-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
+                }`}
+              >
+                Fleet Fuelling
+              </button>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-text-muted" />
+              <input
+                type="text"
+                placeholder="Search product or date..."
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500 placeholder:text-theme-text-muted"
+              />
+            </div>
           </div>
         </div>
+        {ledgerView === 'deliveries' ? (
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead>
@@ -653,6 +838,65 @@ export default function CustomerStationDashboard({
             )}
           </table>
         </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="modern-table">
+              <thead>
+                <tr className="modern-tr">
+                  <th className="modern-th">Date</th>
+                  <th className="modern-th">Truck</th>
+                  <th className="modern-th">Product</th>
+                  <th className="modern-th text-right">Quantity</th>
+                  <th className="modern-th text-right">Amount (KES)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-theme-border text-sm font-medium">
+                {fleetRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-12 text-center text-theme-text-muted text-sm">
+                      No fleet fuelling recorded at {station.name} yet.
+                    </td>
+                  </tr>
+                ) : (
+                  fleetRows.map(f => (
+                    <tr key={f.id} className="hover:bg-white/[0.03] transition-colors">
+                      <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
+                        {format(f.date, 'dd-MMM-yyyy')}
+                      </td>
+                      <td className="modern-td text-theme-text">{f.truck}</td>
+                      <td className="modern-td">
+                        <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-violet-500/10 text-violet-300 border border-violet-500/25">
+                          {f.product}
+                        </span>
+                      </td>
+                      <td className="modern-td text-right font-mono text-theme-text">
+                        {f.quantity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="modern-td text-right font-mono font-bold text-violet-300">
+                        {f.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {fleetRows.length > 0 && (
+                <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
+                  <tr>
+                    <td colSpan={3} className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted">
+                      Fleet totals
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
+                      {totals.fleetLitres.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
+                      {totals.fleetTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
       </div>
 
       {exportDialogOpen && (
