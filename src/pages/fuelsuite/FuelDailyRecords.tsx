@@ -278,15 +278,25 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
       productCredit: ps.filter(s => s.onCredit).reduce((a, s) => a + s.total, 0),
       lpgAccSales: lpgAcc.reduce((a, s) => a + s.total, 0),
       lpgAccSalesCash: lpgAcc.filter(s => !s.onCredit).reduce((a, s) => a + s.total, 0),
+      lpgAccQty: lpgAcc.reduce((a, s) => a + s.qty, 0),
+      lpgAccCount: lpgAcc.length,
       lpgAccPurchases: lpgAccPurchases.reduce((a, p) => a + p.totalCost, 0),
+      lpgAccPurchaseRows: lpgAccPurchases,
+      lpgAccPurchaseQty: lpgAccPurchases.reduce((a, p) => a + p.qty, 0),
+      lpgAccPurchaseCount: lpgAccPurchases.length,
       purchasesCash: pu.filter(p => isCash(p.paymentMethod)).reduce((a, p) => a + p.totalCost, 0),
       purchasesTotal: pu.reduce((a, p) => a + p.totalCost, 0),
+      purchaseQty: pu.reduce((a, p) => a + p.qty, 0),
+      purchaseCount: pu.length,
       expensesCash: ex.filter(e => isCash(e.paymentMethod)).reduce((a, e) => a + e.amount, 0),
       expensesMpesa: ex.filter(e => isMpesa(e.paymentMethod)).reduce((a, e) => a + e.amount, 0),
       expensesTotal: ex.reduce((a, e) => a + e.amount, 0),
+      expenseCount: ex.length,
       repaymentsAll: tx.filter(t => t.type === 'repayment').reduce((a, t) => a + t.amount, 0),
+      repaymentCount: tx.filter(t => t.type === 'repayment').length,
       paymentsAll: pm.reduce((a, p) => a + p.amount, 0),
       debtsGiven: tx.filter(t => t.type === 'credit').reduce((a, t) => a + t.amount, 0),
+      debtCount: tx.filter(t => t.type === 'credit').length,
     };
   }, [productSales, expenses, creditTxs, payments, purchases, products, dateKey, stationId]);
 
@@ -664,6 +674,7 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
         stationId: stationId || undefined, stationName: station?.name || undefined,
         category, description: qeDescription.trim(),
         amount, paymentMethod: 'Cash',
+        source: 'daily-records',
       });
       setQeAmount(''); setQeDescription('');
     } catch (err) { quickFail(err, 'expense'); } finally { setBusy(null); }
@@ -853,6 +864,60 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
           )}
         </div>
 
+        {/* ---- Quantity & amount reconciliation: one clear line per ledger ---- */}
+        <div className="border border-theme-border rounded-xl overflow-hidden bg-white/[0.02]">
+          <div className="px-3 py-2 bg-violet-500/[0.06] border-b border-theme-border flex items-center justify-between gap-2 flex-wrap">
+            <h4 className="text-xs font-black text-theme-text flex items-center gap-1.5">
+              <Calculator className="w-3.5 h-3.5 text-violet-400" /> Day reconciliation — quantity &amp; amount
+            </h4>
+            <span className="text-[9px] font-bold text-theme-text-muted uppercase tracking-wider">auto-calculated · updates live</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-[11px]">
+              <thead>
+                <tr className="text-[9px] uppercase tracking-wider text-theme-text-muted border-b border-white/[0.06]">
+                  <th className="text-left font-bold px-3 py-1.5">Item</th>
+                  <th className="text-left font-bold px-2 py-1.5">Basis</th>
+                  <th className="text-right font-bold px-2 py-1.5">Quantity / Count</th>
+                  <th className="text-right font-bold px-3 py-1.5">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.04]">
+                {[
+                  { label: 'White oils — Premium (PMS)', basis: 'machine sales', qty: `${fmtQty(pmsC.litresSold)} L`, amount: pmsC.machineSales, tone: 'text-violet-400' },
+                  { label: 'White oils — Diesel (AGO)', basis: 'machine sales', qty: `${fmtQty(agoC.litresSold)} L`, amount: agoC.machineSales, tone: 'text-emerald-400' },
+                  { label: 'LPG & Accessories sales', basis: `${dayFigures.lpgAccCount} sale${dayFigures.lpgAccCount === 1 ? '' : 's'}`, qty: fmtQty(dayFigures.lpgAccQty), amount: dayFigures.lpgAccSales, tone: 'text-slate-200' },
+                  { label: 'Purchases', basis: `${dayFigures.purchaseCount} entr${dayFigures.purchaseCount === 1 ? 'y' : 'ies'}`, qty: fmtQty(dayFigures.purchaseQty), amount: dayFigures.purchasesTotal, tone: 'text-violet-400' },
+                  { label: 'Expenses', basis: `${dayFigures.expenseCount} entr${dayFigures.expenseCount === 1 ? 'y' : 'ies'}`, qty: String(dayFigures.expenseCount), amount: dayFigures.expensesTotal, tone: 'text-red-400' },
+                  { label: 'Debts given', basis: `${dayFigures.debtCount} entr${dayFigures.debtCount === 1 ? 'y' : 'ies'}`, qty: String(dayFigures.debtCount), amount: dayFigures.debtsGiven, tone: 'text-amber-400' },
+                  { label: 'Paid debts', basis: `${dayFigures.repaymentCount} entr${dayFigures.repaymentCount === 1 ? 'y' : 'ies'}`, qty: String(dayFigures.repaymentCount), amount: dayFigures.repaymentsAll, tone: 'text-emerald-400' },
+                ].map(row => (
+                  <tr key={row.label} className="hover:bg-white/[0.02] transition-colors">
+                    <td className="px-3 py-1.5 font-semibold text-theme-text">{row.label}</td>
+                    <td className="px-2 py-1.5 text-[10px] text-theme-text-muted">{row.basis}</td>
+                    <td className="px-2 py-1.5 text-right font-mono text-theme-text-muted">{row.qty}</td>
+                    <td className={`px-3 py-1.5 text-right font-mono font-bold ${row.tone}`}>{ksh(row.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t border-theme-border bg-white/[0.02]">
+                <tr>
+                  <td className="px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-theme-text">Total sales</td>
+                  <td className="px-2 py-1.5 text-[10px] text-theme-text-muted">white oils + LPG/accessories</td>
+                  <td className="px-2 py-1.5 text-right font-mono text-theme-text-muted">{fmtQty(pmsC.litresSold + agoC.litresSold)} L</td>
+                  <td className="px-3 py-1.5 text-right font-mono font-black text-emerald-400">{ksh(dayClose.totalSales)}</td>
+                </tr>
+                <tr>
+                  <td className="px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-theme-text">Day total</td>
+                  <td className="px-2 py-1.5 text-[10px] text-theme-text-muted">sales − expenses − purchases − debts + paid debts</td>
+                  <td className="px-2 py-1.5 text-right text-theme-text-muted">—</td>
+                  <td className="px-3 py-1.5 text-right font-mono font-black text-slate-200">{ksh(dayClose.dayNet)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
         {station?.readingOrder === 'pms' ? (
           <>
             <ReadingGrid reading={pms} computed={pmsC} setter={setPmsField} label="PMS (Petrol)" color="text-violet-400" />
@@ -876,6 +941,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
               <span className="w-5 h-5 shrink-0 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 grid place-items-center text-[9px] font-black">1</span>
               <ShoppingCart className="w-3.5 h-3.5 text-emerald-400" /> LPG &amp; Accessories — sales
             </h4>
+            <span className="text-[10px] font-bold font-mono text-emerald-400">
+              {fmtQty(dayFigures.lpgAccQty)} sold · {ksh(dayFigures.lpgAccSales)}
+            </span>
           </div>
           {stationProducts.filter(p => p.sellable).length === 0 ? (
             <p className="text-[11px] text-amber-400">No sellable LPG/Accessories products for this station yet — add them in Products &amp; Prices.</p>
@@ -944,6 +1012,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
               <span className="w-5 h-5 shrink-0 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-400 grid place-items-center text-[9px] font-black">2</span>
               <ShoppingBag className="w-3.5 h-3.5 text-violet-400" /> LPG &amp; Accessories — purchases
             </h4>
+            <span className="text-[10px] font-bold font-mono text-violet-400">
+              {fmtQty(dayFigures.lpgAccPurchaseQty)} bought · {ksh(dayFigures.lpgAccPurchases)}
+            </span>
           </div>
           {stationProducts.length === 0 ? (
             <p className="text-[11px] text-amber-400">No LPG/Accessories products for this station yet — add them in Products &amp; Prices.</p>
@@ -981,9 +1052,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
               <button type="button" onClick={saveQuickPurchase} disabled={busy === 'purchase'} className="mt-2 px-3 py-1.5 bg-violet-500/15 hover:bg-violet-500/25 text-violet-400 border border-violet-500/40 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40">
                 <Plus className="w-3.5 h-3.5" /> {busy === 'purchase' ? 'Saving…' : 'Add purchase'}
               </button>
-              {dayFigures.pu.length > 0 && (
+              {dayFigures.lpgAccPurchaseRows.length > 0 && (
                 <div className="mt-2.5 pt-2 border-t border-white/[0.06] max-h-44 overflow-y-auto space-y-1">
-                  {dayFigures.pu.map(p => (
+                  {dayFigures.lpgAccPurchaseRows.map(p => (
                     <div key={p.id} className="flex items-center justify-between gap-2 text-[11px] bg-white/[0.03] border border-theme-border rounded-lg px-2.5 py-1.5">
                       <span className="text-theme-text font-semibold truncate">{p.productName} × {fmtQty(p.qty)}{p.supplier && p.supplier !== '—' ? ` · ${p.supplier}` : ''}</span>
                       <span className="flex items-center gap-2 shrink-0">
@@ -1007,6 +1078,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
               <span className="w-5 h-5 shrink-0 rounded-md bg-red-500/15 border border-red-500/30 text-red-400 grid place-items-center text-[9px] font-black">3</span>
               <Receipt className="w-3.5 h-3.5 text-red-400" /> Expenses today
             </h4>
+            <span className="text-[10px] font-bold font-mono text-red-400">
+              {dayFigures.expenseCount} entr{dayFigures.expenseCount === 1 ? 'y' : 'ies'} · {ksh(dayFigures.expensesTotal)}
+            </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <FuelField
@@ -1058,6 +1132,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
                 <span className="w-5 h-5 shrink-0 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 grid place-items-center text-[9px] font-black">4</span>
                 <HandCoins className="w-3.5 h-3.5 text-amber-400" /> Debts given today
               </h4>
+              <span className="text-[10px] font-bold font-mono text-amber-400">
+                {dayFigures.debtCount} entr{dayFigures.debtCount === 1 ? 'y' : 'ies'} · {ksh(dayFigures.debtsGiven)}
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <FuelField
@@ -1107,6 +1184,9 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
                 <span className="w-5 h-5 shrink-0 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 grid place-items-center text-[9px] font-black">5</span>
                 <Banknote className="w-3.5 h-3.5 text-emerald-400" /> Paid debts today
               </h4>
+              <span className="text-[10px] font-bold font-mono text-emerald-400">
+                {dayFigures.repaymentCount} entr{dayFigures.repaymentCount === 1 ? 'y' : 'ies'} · {ksh(dayFigures.repaymentsAll)}
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <FuelField

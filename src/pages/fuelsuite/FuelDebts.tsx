@@ -1,139 +1,37 @@
 /**
- * FuelSuite — Debts: credit customers, limits, balances and credit transactions.
- * Balance = opening balance + credit sales − repayments. Over-limit warnings.
+ * FuelSuite — Debts (read-only view).
+ *
+ * Credit sales, customer limits and balances are recorded and edited only in
+ * Daily Fuel Records. This page reports the outstanding position so staff can
+ * see who owes what without creating duplicate entries here.
  */
 import React, { useMemo, useState } from 'react';
 import {
-  HandCoins, Plus, Pencil, Trash2, Search, Save, Users, CreditCard, AlertTriangle, UserRound,
+  HandCoins, Users, CreditCard, AlertTriangle, UserRound, Lock,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import {
-  useFuelCreditCustomers, useFuelCreditTxs, useFuelProductSales, useFuelStations,
-  createFuelCreditCustomer, updateFuelCreditCustomer, recordFuelCreditTx, deleteFuelCreditCustomer,
-  FuelCreditCustomer,
+  useFuelCreditCustomers, useFuelCreditTxs, useFuelProductSales,
 } from '../../lib/fuelDb';
 import { useFuelDateRange } from './fuelShared';
 import { useFuelStationScope } from './fuelStationContext';
-import { parseDateToTimestamp } from '../../lib/utils';
 import {
-  FuelPageShell, FuelSection, FuelKpiGrid, FuelTable, FuelModal, FuelField,
-  FuelSearch, FuelBadge, FuelStationBadge, FuelUnassignedNotice, FuelExportButton,
-  stationCsvLabel, ksh, fmtDate, todayKey, fuelInputClass,
+  FuelPageShell, FuelSection, FuelKpiGrid, FuelTable, FuelSearch, FuelBadge,
+  FuelStationBadge, FuelUnassignedNotice, FuelExportButton,
+  stationCsvLabel, ksh, fmtDate,
 } from './fuelShared';
 
-export default function FuelDebts({ initialAction }: { initialAction?: string }) {
+export default function FuelDebts(_props: { initialAction?: string }) {
   const { data: customers, loading } = useFuelCreditCustomers();
   const { data: txs } = useFuelCreditTxs();
   const { data: productSales } = useFuelProductSales();
-  const { data: stations } = useFuelStations();
-  const { scope, isAll, inScope } = useFuelStationScope();
+  const { isAll, inScope } = useFuelStationScope();
   const range = useFuelDateRange();
 
   const [search, setSearch] = useState('');
-  const [customerModal, setCustomerModal] = useState<{ open: boolean; editing: FuelCreditCustomer | null }>({ open: initialAction === 'addCreditCustomer', editing: null });
-  const [creditModal, setCreditModal] = useState<FuelCreditCustomer | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<FuelCreditCustomer | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  // Customer form
-  const [cName, setCName] = useState('');
-  const [cPhone, setCPhone] = useState('');
-  const [cStationId, setCStationId] = useState('');
-  const [cLimit, setCLimit] = useState('');
-  const [cOpening, setCOpening] = useState('');
-  // Credit tx form
-  const [tDate, setTDate] = useState(todayKey());
-  const [tAmount, setTAmount] = useState('');
-  const [tNote, setTNote] = useState('');
-
-  const openCustomerModal = (c: FuelCreditCustomer | null) => {
-    setCName(c?.name || '');
-    setCPhone(c?.phone || '');
-    setCStationId(c ? (c.stationId || '') : (scope !== 'all' ? scope : ''));
-    setCLimit(c ? String(c.creditLimit) : '');
-    setCOpening('');
-    setCustomerModal({ open: true, editing: c });
-    setError(null);
-  };
-
-  const saveCustomer = async () => {
-    if (!cName.trim()) { setError('Customer name is required.'); return; }
-    setSaving(true);
-    try {
-      const stationFields = {
-        stationId: cStationId || undefined,
-        stationName: stations.find(s => s.id === cStationId)?.name || undefined,
-      };
-      if (customerModal.editing) {
-        await updateFuelCreditCustomer(customerModal.editing.id, customerModal.editing, {
-          name: cName.trim(),
-          phone: cPhone.trim(),
-          ...stationFields,
-          creditLimit: parseFloat(cLimit) || 0,
-        });
-      } else {
-        await createFuelCreditCustomer({
-          name: cName.trim(),
-          phone: cPhone.trim(),
-          ...stationFields,
-          creditLimit: parseFloat(cLimit) || 0,
-          openingBalance: parseFloat(cOpening) || 0,
-        });
-      }
-      setCustomerModal({ open: false, editing: null });
-    } catch (err) {
-      console.error(err);
-      setError('Failed to save the customer.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const saveCreditTx = async () => {
-    if (!creditModal) return;
-    const amt = parseFloat(tAmount) || 0;
-    if (amt <= 0) { setError('Amount must be greater than zero.'); return; }
-    setSaving(true);
-    try {
-      await recordFuelCreditTx({
-        customerId: creditModal.id,
-        customerName: creditModal.name,
-        stationId: creditModal.stationId,
-        stationName: creditModal.stationName,
-        date: parseDateToTimestamp(tDate),
-        dateKey: tDate,
-        amount: amt,
-        type: 'credit',
-        note: tNote.trim() || undefined,
-      }, creditModal.balance || 0);
-      setCreditModal(null);
-      setTAmount(''); setTNote('');
-      setError(null);
-    } catch (err) {
-      console.error(err);
-      setError('Failed to record the credit transaction.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const confirmDelete = async () => {
-    if (!deleteTarget) return;
-    setSaving(true);
-    try {
-      await deleteFuelCreditCustomer(deleteTarget.id, deleteTarget.name);
-      setDeleteTarget(null);
-    } catch (err) {
-      console.error(err);
-      setError('Failed to delete the customer.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const usageOf = (c: FuelCreditCustomer) =>
-    c.creditLimit > 0 ? Math.min(100, Math.round(((c.balance || 0) / c.creditLimit) * 100)) : 0;
+  const usageOf = (balance: number, limit: number) =>
+    limit > 0 ? Math.min(100, Math.round((balance / limit) * 100)) : 0;
 
   // Station scope: customers belong to a station; unassigned ones stay visible
   // only under All Stations (never guessed into a station).
@@ -154,7 +52,7 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
     const withBalance = scopedCustomers.filter(c => (c.balance || 0) > 0.009);
     const overLimit = scopedCustomers.filter(c => c.creditLimit > 0 && (c.balance || 0) > c.creditLimit);
     const creditSalesInRange = productSales.filter(s => s.onCredit && range.inRange(s.date) && inScope(s.stationId));
-    const chart = withBalance.slice(0, 8).map(c => ({ name: c.name, balance: c.balance, limit: c.creditLimit }));
+    const chart = withBalance.slice(0, 8).map(c => ({ name: c.name, balance: c.balance }));
     return { outstanding, withBalance: withBalance.length, overLimit: overLimit.length, creditSalesInRange, chart };
   }, [scopedCustomers, productSales, inScope, range.start, range.end]);
 
@@ -167,14 +65,18 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
     <FuelPageShell
       icon={HandCoins}
       title="Debts"
-      subtitle="Credit customers, limits and outstanding balances"
-      actions={
-        <button type="button" onClick={() => openCustomerModal(null)} className="px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer">
-          <Plus className="w-3.5 h-3.5" /> Add Credit Customer
-        </button>
-      }
+      subtitle="Read-only view of credit customers, limits and outstanding balances"
     >
       {!isAll && <FuelUnassignedNotice count={unassignedCount} noun="credit customers" />}
+
+      <div className="text-[11px] text-amber-300 bg-amber-500/[0.06] border border-amber-500/25 rounded-xl px-3.5 py-2.5 flex items-start gap-2">
+        <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span>
+          Debts are recorded and edited only inside <span className="font-bold text-amber-200">Daily Fuel Records</span>
+          {' '}(Debts given today and Paid debts today). This page is a read-only report.
+        </span>
+      </div>
+
       <FuelKpiGrid
         kpis={[
           { label: 'Outstanding Total', value: ksh(stats.outstanding), icon: HandCoins, tone: stats.overLimit > 0 ? 'red' : 'violet' },
@@ -185,7 +87,7 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
       />
 
       <FuelSection title="Balances by customer" icon={Users} right={<range.FilterRow />}>
-        <div style={{ width: '100%', height: 220 }}>
+        <div style={{ width: '100%', height: 200 }}>
           {stats.chart.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-theme-text-muted">No customers with balances yet</div>
           ) : (
@@ -196,7 +98,7 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
                 <YAxis type="category" dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10 }} width={110} />
                 <Tooltip
                   contentStyle={{ background: '#0B0B10', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12 }}
-                  formatter={(v: any, name: any) => [ksh(Number(v)), name === 'balance' ? 'Balance' : 'Limit']}
+                  formatter={(v: any) => [ksh(Number(v)), 'Balance']}
                 />
                 <Bar dataKey="balance" radius={[0, 4, 4, 0]} fill="#8B5CF6" />
               </BarChart>
@@ -211,18 +113,19 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
         right={<FuelSearch value={search} onChange={setSearch} placeholder="Search customers…" />}
       >
         <FuelTable
-          headers={['Customer', 'Station', 'Phone', 'Balance', 'Credit Limit', 'Usage', 'Status', '']}
+          headers={['Customer', 'Station', 'Phone', 'Balance', 'Credit Limit', 'Usage', 'Status']}
           empty={filtered.length === 0}
         >
           {filtered.map(c => {
-            const usage = usageOf(c);
-            const over = c.creditLimit > 0 && (c.balance || 0) > c.creditLimit;
+            const balance = c.balance || 0;
+            const usage = usageOf(balance, c.creditLimit);
+            const over = c.creditLimit > 0 && balance > c.creditLimit;
             return (
               <tr key={c.id} className="hover:bg-white/[0.02] transition-colors">
                 <td className="py-2.5 px-2.5 text-xs font-bold text-theme-text">{c.name}</td>
                 <td className="py-2.5 px-2.5"><FuelStationBadge stationName={c.stationName} /></td>
                 <td className="py-2.5 px-2.5 text-xs text-theme-text-muted">{c.phone || '—'}</td>
-                <td className={`py-2.5 px-2.5 text-xs font-mono font-bold ${(c.balance || 0) > 0 ? 'text-violet-400' : 'text-emerald-400'}`}>{ksh(c.balance || 0)}</td>
+                <td className={`py-2.5 px-2.5 text-xs font-mono font-bold ${balance > 0 ? 'text-violet-400' : 'text-emerald-400'}`}>{ksh(balance)}</td>
                 <td className="py-2.5 px-2.5 text-xs font-mono text-theme-text-muted">{ksh(c.creditLimit)}</td>
                 <td className="py-2.5 px-2.5 min-w-[110px]">
                   {c.creditLimit > 0 ? (
@@ -236,21 +139,8 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
                 </td>
                 <td className="py-2.5 px-2.5">
                   {over ? <FuelBadge tone="red">over limit</FuelBadge>
-                    : (c.balance || 0) > 0 ? <FuelBadge tone="violet">owing</FuelBadge>
+                    : balance > 0 ? <FuelBadge tone="violet">owing</FuelBadge>
                     : <FuelBadge tone="green">clear</FuelBadge>}
-                </td>
-                <td className="py-2.5 px-2.5">
-                  <div className="flex items-center gap-1 justify-end">
-                    <button type="button" onClick={() => setDeleteTarget(c)} className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-md transition-colors cursor-pointer" title="Delete customer">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => { setTDate(todayKey()); setTAmount(''); setTNote(''); setCreditModal(c); }} className="p-1.5 text-gray-400 hover:text-violet-400 hover:bg-violet-500/10 rounded-md transition-colors cursor-pointer" title="Record credit transaction">
-                      <CreditCard className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => openCustomerModal(c)} className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-md transition-colors cursor-pointer" title="Edit customer & limit">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 </td>
               </tr>
             );
@@ -260,7 +150,7 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
           {loading && <p className="text-xs text-gray-500">Loading customers…</p>}
           <FuelExportButton name="fuelsuite_credit_customers" rows={filtered.map(c => ({
             Customer: c.name, Station: stationCsvLabel(c.stationName), Phone: c.phone || '', Balance: c.balance || 0, 'Credit Limit': c.creditLimit,
-            'Usage %': usageOf(c),
+            'Usage %': usageOf(c.balance || 0, c.creditLimit),
           }))} />
         </div>
       </FuelSection>
@@ -280,114 +170,6 @@ export default function FuelDebts({ initialAction }: { initialAction?: string })
           ))}
         </FuelTable>
       </FuelSection>
-
-      {error && (
-        <div className="text-xs text-red-400 bg-red-500/[0.06] border border-red-500/30 rounded-lg px-3 py-2">{error}</div>
-      )}
-
-      {/* Customer modal */}
-      {customerModal.open && (
-        <FuelModal
-          title={customerModal.editing ? 'Edit credit customer' : 'Add credit customer'}
-          icon={UserRound}
-          onClose={() => setCustomerModal({ open: false, editing: null })}
-          footer={
-            <>
-              <button type="button" onClick={() => setCustomerModal({ open: false, editing: null })} className="px-4 py-2 text-xs font-bold text-gray-400 hover:text-white cursor-pointer">Cancel</button>
-              <button type="button" onClick={saveCustomer} disabled={saving} className="px-4 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40">
-                <Save className="w-4 h-4" /> {saving ? 'Saving…' : 'Save customer'}
-              </button>
-            </>
-          }
-        >
-          <FuelField label="Customer / business name" required>
-            <input type="text" className={fuelInputClass} value={cName} onChange={e => setCName(e.target.value)} placeholder="e.g. Kwanza Hotel" />
-          </FuelField>
-          <FuelField label="Phone (optional)">
-            <input type="tel" className={fuelInputClass} value={cPhone} onChange={e => setCPhone(e.target.value)} placeholder="07…" />
-          </FuelField>
-          <FuelField label="Station" hint="Which station this customer buys at">
-            <select value={cStationId} onChange={e => setCStationId(e.target.value)} className={`${fuelInputClass} cursor-pointer`}>
-              <option value="">— Unassigned —</option>
-              {stations.filter(s => s.active !== false).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </FuelField>
-          <div className="grid grid-cols-2 gap-3">
-            <FuelField label="Credit limit (KSh)" required>
-              <input type="number" className={fuelInputClass} value={cLimit} onChange={e => setCLimit(e.target.value)} placeholder="0" min="0" />
-            </FuelField>
-            {!customerModal.editing && (
-              <FuelField label="Opening balance (KSh)" hint="Owed from before FuelSuite">
-                <input type="number" className={fuelInputClass} value={cOpening} onChange={e => setCOpening(e.target.value)} placeholder="0" min="0" />
-              </FuelField>
-            )}
-          </div>
-          {error && <div className="text-xs text-red-400 bg-red-500/[0.06] border border-red-500/30 rounded-lg px-3 py-2">{error}</div>}
-        </FuelModal>
-      )}
-
-      {/* Credit transaction modal */}
-      {creditModal && (
-        <FuelModal
-          title={`Record credit — ${creditModal.name}`}
-          icon={CreditCard}
-          onClose={() => setCreditModal(null)}
-          footer={
-            <>
-              <button type="button" onClick={() => setCreditModal(null)} className="px-4 py-2 text-xs font-bold text-gray-400 hover:text-white cursor-pointer">Cancel</button>
-              <button type="button" onClick={saveCreditTx} disabled={saving} className="px-4 py-2 bg-violet-500/15 hover:bg-violet-500/25 text-violet-400 border border-violet-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40">
-                <Save className="w-4 h-4" /> {saving ? 'Saving…' : 'Record credit'}
-              </button>
-            </>
-          }
-        >
-          <p className="text-[11px] text-theme-text-muted">
-            Current balance: <span className="font-mono font-bold text-violet-400">{ksh(creditModal.balance)}</span>
-            {' · '}Limit: <span className="font-mono font-bold text-theme-text">{ksh(creditModal.creditLimit)}</span>
-          </p>
-          <div className="grid grid-cols-2 gap-3">
-            <FuelField label="Date" required>
-              <input type="date" value={tDate} onChange={e => setTDate(e.target.value)} max={todayKey()} className={`${fuelInputClass} cursor-pointer`} />
-            </FuelField>
-            <FuelField label="Amount (KSh)" required>
-              <input type="number" className={fuelInputClass} value={tAmount} onChange={e => setTAmount(e.target.value)} placeholder="0" min="0" />
-            </FuelField>
-          </div>
-          <FuelField label="Note (optional)">
-            <input type="text" className={fuelInputClass} value={tNote} onChange={e => setTNote(e.target.value)} placeholder="e.g. goods supplied on account" />
-          </FuelField>
-          {creditModal.creditLimit > 0 &&
-            (creditModal.balance || 0) + (parseFloat(tAmount) || 0) > creditModal.creditLimit && (
-            <div className="text-xs text-amber-400 bg-amber-500/[0.06] border border-amber-500/30 rounded-lg px-3 py-2 flex items-start gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> This credit would exceed the customer's limit.
-            </div>
-          )}
-          {error && <div className="text-xs text-red-400 bg-red-500/[0.06] border border-red-500/30 rounded-lg px-3 py-2">{error}</div>}
-        </FuelModal>
-      )}
-
-      {/* Delete confirm */}
-      {deleteTarget && (
-        <FuelModal
-          title="Delete credit customer?"
-          icon={Trash2}
-          width="max-w-md"
-          onClose={() => setDeleteTarget(null)}
-          footer={
-            <>
-              <button type="button" onClick={() => setDeleteTarget(null)} className="px-4 py-2 text-xs font-bold text-gray-400 hover:text-white cursor-pointer">Keep them</button>
-              <button type="button" onClick={confirmDelete} disabled={saving} className="px-4 py-2 bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40">
-                <Trash2 className="w-4 h-4" /> Delete
-              </button>
-            </>
-          }
-        >
-          <p className="text-xs text-theme-text-muted">
-            Delete <span className="font-bold text-theme-text">{deleteTarget.name}</span> with an outstanding balance of{' '}
-            <span className="font-mono font-bold text-violet-400">{ksh(deleteTarget.balance || 0)}</span>? Their transaction history remains for reference.
-          </p>
-        </FuelModal>
-      )}
     </FuelPageShell>
   );
 }

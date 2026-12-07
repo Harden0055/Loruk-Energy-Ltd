@@ -120,6 +120,13 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
     [products, isAll, scope]
   );
 
+  // White oils (diesel/petrol) are bought directly here. LPG cylinders and
+  // accessories are recorded as daily purchases inside Daily Fuel Records.
+  const whiteOilOptions = useMemo(
+    () => productOptions.filter(p => p.category === 'White Oils'),
+    [productOptions]
+  );
+
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
     return s
@@ -150,7 +157,7 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
     const creditSales = productSales
       .filter(s => range.inRange(s.date) && inScope(s.stationId) && s.onCredit)
       .reduce((s, x) => s + x.total, 0);
-    const received = payments.filter(p => range.inRange(p.date) && inScope(p.stationId)).reduce((s, p) => s + p.amount, 0);
+    const received = payments.filter(p => p.kind !== 'bank-deposit' && range.inRange(p.date) && inScope(p.stationId)).reduce((s, p) => s + p.amount, 0);
     const spent = inRangePurchases.reduce((s, p) => s + p.totalCost, 0);
     const available = cashSales + received - spent;
     return { cashSales, creditSales, received, spent, available };
@@ -160,7 +167,7 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
     <FuelPageShell
       icon={ShoppingBag}
       title="Purchases"
-      subtitle="Stock bought from suppliers — updates stock and buying-price history automatically"
+      subtitle="Direct white-oil purchases — LPG & accessories are recorded in Daily Fuel Records"
       actions={
         <button type="button" onClick={() => { setError(null); setFormStationId(scope !== 'all' ? scope : ''); setModalOpen(true); }} className="px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer">
           <Plus className="w-3.5 h-3.5" /> Add Purchase
@@ -168,6 +175,16 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
       }
     >
       {!isAll && <FuelUnassignedNotice count={unassignedCount} noun="purchases" />}
+
+      <div className="text-[11px] text-emerald-300 bg-emerald-500/[0.06] border border-emerald-500/25 rounded-xl px-3.5 py-2.5 flex items-start gap-2">
+        <Truck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span>
+          <span className="font-bold text-emerald-200">White oils (diesel &amp; petrol)</span> are purchased directly on this page.
+          LPG cylinders and accessories are recorded under
+          <span className="font-bold text-violet-200"> Daily Fuel Records → LPG &amp; Accessories — purchases</span>.
+        </span>
+      </div>
+
       <FuelKpiGrid
         kpis={[
           { label: 'Purchases', value: String(stats.count), sub: 'in selected period', icon: Truck, tone: 'green' },
@@ -282,9 +299,9 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
             </>
           }
         >
-          {productOptions.filter(p => p.sellable).length === 0 ? (
+          {whiteOilOptions.length === 0 ? (
             <div className="text-xs text-amber-400 bg-amber-500/[0.06] border border-amber-500/30 rounded-lg px-3 py-2.5">
-              No sellable products for this station yet. Add products (LPG cylinders, burners, grills) in Products &amp; Prices first.
+              No white-oil products for this station yet. Add Premium or Diesel under Products &amp; Prices first.
             </div>
           ) : (
             <>
@@ -306,7 +323,7 @@ export default function FuelPurchases({ initialAction }: { initialAction?: strin
                 <FuelField label="Product" required>
                   <select value={productId} onChange={e => pickProduct(e.target.value)} className={`${fuelInputClass} cursor-pointer`}>
                     <option value="">— choose —</option>
-                    {productOptions.filter(p => p.sellable).map(p => (
+                    {whiteOilOptions.map(p => (
                       <option key={p.id} value={p.id}>{p.name}{!p.stationName ? ' (unassigned)' : ''}</option>
                     ))}
                   </select>

@@ -2,10 +2,15 @@
  * FuelSuite shared UI: page shell, KPI cards, filters, modal, table & CSV export.
  * Follows the main app's glass-panel / emerald + violet theme.
  */
-import React, { useMemo, useState } from 'react';
-import { Search, X, Download, CalendarDays, AlertTriangle, MapPin } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Search, X, Download, CalendarDays, AlertTriangle, MapPin, MoreVertical } from 'lucide-react';
 import Papa from 'papaparse';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { FuelStationSwitcher } from './fuelStationContext';
+import { ExportFormatDialog } from '../../components/ExportFormatDialog';
+import { setupPdfHeader, addPdfFooter } from '../../lib/pdfTemplate';
 
 // ---------------- FORMATTING ----------------
 
@@ -74,6 +79,124 @@ export const FuelBadge = ({ tone = 'slate', children }: { tone?: FuelTone; child
     </span>
   );
 };
+
+// ---------------- ROW ACTION MENU ----------------
+
+export interface FuelMenuItem {
+  label: string;
+  icon?: React.ComponentType<{ className?: string }>;
+  onSelect: () => void;
+  tone?: 'default' | 'danger' | 'success';
+  disabled?: boolean;
+}
+
+/** Three-vertical-dot menu used across FuelSuite tables to keep row actions compact. */
+export function FuelActionMenu({
+  items,
+  title = 'Actions',
+}: {
+  items: FuelMenuItem[];
+  title?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setCoords(null);
+      return;
+    }
+    const place = () => {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = 192;
+      const height = Math.min(items.length * 34 + 10, 280);
+      const left = Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width));
+      const top = rect.bottom + 4 + height > window.innerHeight
+        ? Math.max(8, rect.top - height - 4)
+        : rect.bottom + 4;
+      setCoords({ top, left });
+    };
+    place();
+    const onDocClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (buttonRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open, items.length]);
+
+  const toneClass = (tone: FuelMenuItem['tone']) => {
+    if (tone === 'danger') return 'text-red-400 hover:bg-red-500/10';
+    if (tone === 'success') return 'text-emerald-400 hover:bg-emerald-500/10';
+    return 'text-theme-text hover:bg-white/[0.06]';
+  };
+
+  const menu = open && coords ? (
+    <div
+      ref={menuRef}
+      className="fixed z-[80] w-48 py-1 rounded-lg border border-theme-border bg-[#0B0B10] shadow-2xl"
+      style={{ top: coords.top, left: coords.left }}
+      onClick={e => e.stopPropagation()}
+    >
+      {items.map((item, i) => {
+        const Icon = item.icon;
+        return (
+          <button
+            key={`${item.label}-${i}`}
+            type="button"
+            disabled={item.disabled}
+            onClick={e => {
+              e.stopPropagation();
+              if (item.disabled) return;
+              setOpen(false);
+              item.onSelect();
+            }}
+            className={`w-full flex items-center gap-2 px-3 py-2 text-[11px] font-semibold text-left transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${toneClass(item.tone)}`}
+          >
+            {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
+
+  return (
+    <div className="relative flex justify-end" onClick={e => e.stopPropagation()}>
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={e => { e.stopPropagation(); setOpen(o => !o); }}
+        className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
+          open
+            ? 'text-violet-300 bg-violet-500/15 border-violet-500/30'
+            : 'text-theme-text-muted hover:text-theme-text hover:bg-white/[0.06] border-transparent'
+        }`}
+        title={title}
+        aria-label={title}
+        aria-expanded={open}
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+      {menu && createPortal(menu, document.body)}
+    </div>
+  );
+}
 
 // ---------------- STATION SCOPE HELPERS ----------------
 
@@ -359,17 +482,102 @@ export function exportFuelCsv(name: string, rows: Record<string, any>[]) {
   URL.revokeObjectURL(url);
 }
 
-export const FuelExportButton = ({ name, rows }: { name: string; rows: Record<string, any>[] }) => (
-  <button
-    type="button"
-    onClick={() => exportFuelCsv(name, rows)}
-    disabled={!rows.length}
-    className="px-3 py-2 bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 border border-violet-500/30 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
-    title="Export CSV spreadsheet"
-  >
-    <Download className="w-3.5 h-3.5" /> Export CSV
-  </button>
-);
+export function exportFuelXls(name: string, headers: string[], rows: any[][]) {
+  const tableHtml = `
+    <html>
+      <head><meta charset="utf-8"></head>
+      <body>
+        <table border="1">
+          <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>
+      </body>
+    </html>
+  `;
+  const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${name}_${todayKey()}.xls`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const FuelExportButton = ({ name, rows }: { name: string; rows: Record<string, any>[] }) => {
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const headers = useMemo(() => (rows.length ? Object.keys(rows[0]) : []), [rows]);
+
+  const handleExport = async (format: 'pdf' | 'xls' | 'csv') => {
+    if (!rows.length) return;
+
+    if (format === 'csv') {
+      exportFuelCsv(name, rows);
+      return;
+    }
+
+    const body = rows.map(r => headers.map(h => {
+      const v = r[h];
+      return v == null ? '' : String(v);
+    }));
+
+    if (format === 'xls') {
+      exportFuelXls(name, headers, body);
+      return;
+    }
+
+    const doc = new jsPDF({ orientation: 'landscape' });
+    const currentY = await setupPdfHeader({
+      doc,
+      title: name.replace(/_/g, ' ').toUpperCase(),
+      leftBoxLines: [
+        'Loruk Energy Limited',
+        'T/A FuelSuite Operations',
+        'P.O BOX 342',
+        `Records: ${rows.length}`
+      ],
+      rightBoxLines: [
+        { label: 'Generated :', value: new Date().toLocaleDateString() }
+      ]
+    });
+
+    autoTable(doc, {
+      startY: currentY,
+      theme: 'grid',
+      head: [headers],
+      body,
+      headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
+      bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 6.5 },
+      footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] }
+    });
+
+    const finalY = (doc as any).lastAutoTable.finalY + 10;
+    addPdfFooter(doc, finalY, name.replace(/_/g, ' '), 'P.O BOX 342');
+    doc.save(`${name}_${todayKey()}.pdf`);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setDialogOpen(true)}
+        disabled={!rows.length}
+        className="px-3 py-2 bg-violet-500/10 hover:bg-violet-500/20 text-violet-400 border border-violet-500/30 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+        title="Export report"
+      >
+        <Download className="w-3.5 h-3.5" /> Export
+      </button>
+      <ExportFormatDialog
+        isOpen={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title="Export Report"
+        filename={name}
+        onExport={handleExport}
+      />
+    </>
+  );
+};
 
 // ---------------- SECTION PANEL ----------------
 

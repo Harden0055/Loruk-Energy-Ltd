@@ -4,13 +4,14 @@
  */
 import React, { useMemo, useState, useEffect } from 'react';
 import {
-  Receipt, Plus, Pencil, Trash2, Search, Save, TrendingDown, Tag, X, ChevronRight,
+  Receipt, Plus, Pencil, Trash2, Search, Save, TrendingDown, Tag, X, ChevronRight, Lock, Copy,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell } from 'recharts';
 import {
   useFuelExpenses, useFuelExpenseCategories, useFuelStations, ensureFuelExpenseCategories,
   createFuelExpense, updateFuelExpense, deleteFuelExpense,
   createFuelExpenseCategory, deleteFuelExpenseCategory, updateFuelExpenseCategory,
+  removeDuplicateFuelExpenseCategories,
   FUEL_PAYMENT_METHODS, FuelExpense, FuelExpenseCategory,
 } from '../../lib/fuelDb';
 import { useFuelDateRange } from './fuelShared';
@@ -19,7 +20,7 @@ import { parseDateToTimestamp } from '../../lib/utils';
 import {
   FuelPageShell, FuelSection, FuelKpiGrid, FuelTable, FuelModal, FuelField,
   FuelSearch, FuelBadge, FuelStationBadge, FuelUnassignedNotice, FuelExportButton,
-  stationCsvLabel, ksh, fmtDate, todayKey, fuelInputClass,
+  FuelActionMenu, stationCsvLabel, ksh, fmtDate, todayKey, fuelInputClass,
 } from './fuelShared';
 
 const BAR_COLORS = ['#8B5CF6', '#34D399', '#6366F1', '#F59E0B', '#F87171', '#38BDF8', '#A3E635', '#FB923C', '#94A3B8'];
@@ -47,6 +48,9 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
   const [editCatError, setEditCatError] = useState<string | null>(null);
   const [deleteCatTarget, setDeleteCatTarget] = useState<FuelExpenseCategory | null>(null);
   const [deleteCatBusy, setDeleteCatBusy] = useState(false);
+  const [dedupeOpen, setDedupeOpen] = useState(false);
+  const [dedupeBusy, setDedupeBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState<FuelExpense | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FuelExpense | null>(null);
   const [saving, setSaving] = useState(false);
@@ -98,6 +102,7 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
         paymentMethod,
         reference: reference.trim() || undefined,
         note: note.trim() || undefined,
+        source: editing ? (editing.source || 'expenses') : 'expenses',
       };
       if (editing) {
         await updateFuelExpense(editing.id, editing, payload);
@@ -159,8 +164,11 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
     setTypeError(null);
     try {
       await createFuelExpenseCategory(name);
+      setCategory(name);
       setTypeModalOpen(false);
       setTypeName('');
+      setNotice(`${name} added to your expense types.`);
+      setTimeout(() => setNotice(null), 4000);
     } catch (err) {
       console.error(err);
       setTypeError('Failed to add the expense type. Try again.');
@@ -266,6 +274,36 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
   ), [drillCategory, inRange]);
   const drillTotal = useMemo(() => drillRows.reduce((s, e) => s + e.amount, 0), [drillRows]);
 
+  // Duplicate type definitions (same name, ignoring case/spaces). Cleaning them
+  // only removes the extra type records; no expense record is changed.
+  const duplicateGroups = useMemo(() => {
+    const groups = new Map<string, FuelExpenseCategory[]>();
+    categories.forEach(c => {
+      const key = c.name.trim().toLowerCase();
+      if (!key) return;
+      const group = groups.get(key) || [];
+      group.push(c);
+      groups.set(key, group);
+    });
+    return [...groups.values()].filter(g => g.length > 1);
+  }, [categories]);
+  const duplicateCount = duplicateGroups.reduce((sum, g) => sum + g.length - 1, 0);
+
+  const removeDuplicates = async () => {
+    setDedupeBusy(true);
+    try {
+      const removed = await removeDuplicateFuelExpenseCategories(categories);
+      setDedupeOpen(false);
+      setNotice(`Removed ${removed} duplicate expense type${removed === 1 ? '' : 's'}. Expense records were not changed.`);
+      setTimeout(() => setNotice(null), 5000);
+    } catch (err) {
+      console.error(err);
+      setError('Failed to remove duplicate expense types.');
+    } finally {
+      setDedupeBusy(false);
+    }
+  };
+
   return (
     <FuelPageShell
       icon={Receipt}
@@ -288,7 +326,7 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
       />
 
       <FuelSection title="Spending by category" icon={Tag} right={<range.FilterRow />}>
-        <div style={{ width: '100%', height: 220 }}>
+        <div style={{ width: '100%', height: 150 }}>
           {stats.chart.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-theme-text-muted">No expenses in this period yet</div>
           ) : (
@@ -313,7 +351,21 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
       <FuelSection
         title="Expense types & totals"
         icon={Tag}
-        right={<span className="text-[10px] font-bold text-theme-text-muted uppercase tracking-wider">click a type to see its day-by-day list</span>}
+        right={
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <span className="text-[10px] font-bold text-theme-text-muted uppercase tracking-wider">click a type to see its day-by-day list</span>
+            {duplicateCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setDedupeOpen(true)}
+                className="px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                title="Remove duplicate expense types without changing any expense record"
+              >
+                <Copy className="w-3 h-3" /> Remove duplicates ({duplicateCount})
+              </button>
+            )}
+          </div>
+        }
       >
         <FuelTable
           headers={['Expense type', 'Entries', 'Share', 'Total', '']}
@@ -347,24 +399,22 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
                 <td className="py-2.5 px-2.5">
                   <div className="flex items-center gap-1 justify-end">
                     {catRecord ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={e => { e.stopPropagation(); setEditingCat({ id: catRecord.id, name: catRecord.name }); setEditCatName(catRecord.name); setEditCatError(null); }}
-                          className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-md transition-colors cursor-pointer"
-                          title="Rename expense type"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={e => { e.stopPropagation(); setDeleteCatTarget(catRecord); }}
-                          className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-md transition-colors cursor-pointer"
-                          title="Delete expense type"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
+                      <FuelActionMenu
+                        items={[
+                          {
+                            label: 'Rename expense type',
+                            icon: Pencil,
+                            tone: 'success',
+                            onSelect: () => { setEditingCat({ id: catRecord.id, name: catRecord.name }); setEditCatName(catRecord.name); setEditCatError(null); },
+                          },
+                          {
+                            label: 'Delete expense type',
+                            icon: Trash2,
+                            tone: 'danger',
+                            onSelect: () => setDeleteCatTarget(catRecord),
+                          },
+                        ]}
+                      />
                     ) : (
                       <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400/70" title="This name is only on past expenses — the type itself was removed or renamed">legacy</span>
                     )}
@@ -413,13 +463,22 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
               <td className="py-2.5 px-2.5"><FuelBadge tone={e.paymentMethod === 'Cash' ? 'green' : 'violet'}>{e.paymentMethod}</FuelBadge></td>
               <td className="py-2.5 px-2.5 text-xs text-gray-500">{e.reference || '—'}</td>
               <td className="py-2.5 px-2.5">
-                <div className="flex items-center gap-1 justify-end">
-                  <button type="button" onClick={() => setDeleteTarget(e)} className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-red-500/10 rounded-md transition-colors cursor-pointer" title="Delete expense">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button type="button" onClick={() => openModal(e)} className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-md transition-colors cursor-pointer" title="Edit expense">
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
+                <div className="flex items-center justify-end">
+                  {e.source === 'daily-records' ? (
+                    <span
+                      className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider text-theme-text-muted"
+                      title="This expense was created in Daily Fuel Records. Edit or delete it from that page."
+                    >
+                      <Lock className="w-3 h-3" /> Daily record
+                    </span>
+                  ) : (
+                    <FuelActionMenu
+                      items={[
+                        { label: 'Edit expense', icon: Pencil, tone: 'success', onSelect: () => openModal(e) },
+                        { label: 'Delete expense', icon: Trash2, tone: 'danger', onSelect: () => setDeleteTarget(e) },
+                      ]}
+                    />
+                  )}
                 </div>
               </td>
             </tr>
@@ -434,8 +493,51 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
         </div>
       </FuelSection>
 
+      {notice && (
+        <div className="text-xs text-emerald-400 bg-emerald-500/[0.06] border border-emerald-500/30 rounded-lg px-3 py-2">{notice}</div>
+      )}
+
       {error && (
         <div className="text-xs text-red-400 bg-red-500/[0.06] border border-red-500/30 rounded-lg px-3 py-2">{error}</div>
+      )}
+
+      {/* Remove duplicate expense types */}
+      {dedupeOpen && (
+        <FuelModal
+          title="Remove duplicate expense types?"
+          icon={Copy}
+          width="max-w-lg"
+          onClose={() => setDedupeOpen(false)}
+          footer={
+            <>
+              <button type="button" onClick={() => setDedupeOpen(false)} className="px-4 py-2 text-xs font-bold text-gray-400 hover:text-white cursor-pointer">Cancel</button>
+              <button
+                type="button"
+                onClick={removeDuplicates}
+                disabled={dedupeBusy}
+                className="px-4 py-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+              >
+                <Copy className="w-4 h-4" /> {dedupeBusy ? 'Removing…' : `Remove ${duplicateCount} duplicate${duplicateCount === 1 ? '' : 's'}`}
+              </button>
+            </>
+          }
+        >
+          <div className="text-xs space-y-3">
+            <p className="text-theme-text-muted">
+              These expense types appear more than once. Only the extra type names are removed.
+              <span className="text-theme-text font-bold"> No expense record, amount or date is changed</span> — past expenses keep
+              their category name and still show in totals.
+            </p>
+            <div className="rounded-lg border border-theme-border divide-y divide-white/[0.05]">
+              {duplicateGroups.map(group => (
+                <div key={group[0].name.trim().toLowerCase()} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="font-bold text-theme-text">{group[0].name.trim()}</span>
+                  <span className="text-[10px] text-amber-400 font-bold">{group.length} copies → keep 1</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </FuelModal>
       )}
 
       {/* Expense modal */}
@@ -466,7 +568,20 @@ export default function FuelExpenses({ initialAction }: { initialAction?: string
             </FuelField>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <FuelField label="Category" required>
+            <FuelField
+              label="Category"
+              required
+              labelRight={
+                <button
+                  type="button"
+                  onClick={() => { setTypeName(''); setTypeError(null); setTypeModalOpen(true); }}
+                  title="Add a new type of expense"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold text-violet-300 hover:text-violet-200 bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/30 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> Add
+                </button>
+              }
+            >
               <select value={category} onChange={e => setCategory(e.target.value)} className={`${fuelInputClass} cursor-pointer`}>
                 {categories.length === 0 && <option value="">—</option>}
                 {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}

@@ -13,7 +13,7 @@ import {
 } from '../../lib/fuelDb';
 import {
   FuelPageShell, FuelSection, FuelKpiGrid, FuelTable, FuelModal, FuelField,
-  FuelSearch, FuelBadge, fuelInputClass,
+  FuelSearch, FuelBadge, FuelActionMenu, fuelInputClass,
 } from './fuelShared';
 
 export default function FuelSetup({ initialAction }: { initialAction?: string }) {
@@ -158,14 +158,16 @@ export default function FuelSetup({ initialAction }: { initialAction?: string })
                 </td>
                 <td className="py-2.5 px-2.5"><FuelBadge tone={s.active !== false ? 'green' : 'slate'}>{s.active !== false ? 'Active' : 'Inactive'}</FuelBadge></td>
                 <td className="py-2.5 px-2.5">
-                  <div className="flex items-center gap-1 justify-end">
-                    <button type="button" onClick={() => toggleStationActive(s)} className="p-1.5 text-gray-400 hover:text-amber-400 hover:bg-amber-500/10 rounded-md transition-colors cursor-pointer" title={s.active !== false ? 'Deactivate' : 'Activate'}>
-                      <Power className="w-3.5 h-3.5" />
-                    </button>
-                    <button type="button" onClick={() => openStationModal(s)} className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-md transition-colors cursor-pointer" title="Edit station">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <FuelActionMenu
+                    items={[
+                      { label: 'Edit station', icon: Pencil, tone: 'success', onSelect: () => openStationModal(s) },
+                      {
+                        label: s.active !== false ? 'Deactivate station' : 'Activate station',
+                        icon: Power,
+                        onSelect: () => toggleStationActive(s),
+                      },
+                    ]}
+                  />
                 </td>
               </tr>
             );
@@ -186,14 +188,16 @@ export default function FuelSetup({ initialAction }: { initialAction?: string })
               </td>
               <td className="py-2.5 px-2.5"><FuelBadge tone={sp.active !== false ? 'green' : 'slate'}>{sp.active !== false ? 'Active' : 'Inactive'}</FuelBadge></td>
               <td className="py-2.5 px-2.5">
-                <div className="flex items-center gap-1 justify-end">
-                  <button type="button" onClick={() => toggleSpActive(sp)} className="p-1.5 text-gray-400 hover:text-amber-400 hover:bg-amber-500/10 rounded-md transition-colors cursor-pointer" title={sp.active !== false ? 'Deactivate' : 'Activate'}>
-                    <Power className="w-3.5 h-3.5" />
-                  </button>
-                  <button type="button" onClick={() => openSpModal(sp)} className="p-1.5 text-gray-400 hover:text-emerald-400 hover:bg-emerald-500/10 rounded-md transition-colors cursor-pointer" title="Edit salesperson">
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <FuelActionMenu
+                  items={[
+                    { label: 'Edit salesperson', icon: Pencil, tone: 'success', onSelect: () => openSpModal(sp) },
+                    {
+                      label: sp.active !== false ? 'Deactivate salesperson' : 'Activate salesperson',
+                      icon: Power,
+                      onSelect: () => toggleSpActive(sp),
+                    },
+                  ]}
+                />
               </td>
             </tr>
           ))}

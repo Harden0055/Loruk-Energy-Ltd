@@ -6,7 +6,7 @@ import React, { useMemo } from 'react';
 import {
   LayoutGrid, ClipboardList, ShoppingCart, ShoppingBag, Receipt, HandCoins,
   Banknote, MapPinned, Package, Fuel, TrendingUp, TrendingDown, Wallet,
-  ChevronRight, AlertTriangle, CalendarDays, Coins,
+  ChevronRight, AlertTriangle, CalendarDays, Coins, Landmark,
 } from 'lucide-react';
 import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
@@ -36,12 +36,12 @@ const QUICK_ACTIONS: Array<{
   tone: string;
 }> = [
   { page: 'fuelDaily', label: 'New Daily Fuel Record', desc: 'AGO & PMS machine readings', icon: ClipboardList, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
-  { page: 'fuelSales', action: 'addSale', label: 'Record Product Sale', desc: 'Cylinders, burners, grills', icon: ShoppingCart, tone: 'text-violet-400 border-violet-500/30 bg-violet-500/[0.07]' },
+  { page: 'fuelDaily', label: 'Record Product Sales', desc: 'LPG & accessories — in daily records', icon: ShoppingCart, tone: 'text-violet-400 border-violet-500/30 bg-violet-500/[0.07]' },
   { page: 'fuelProfit', label: 'LPG & Accessories Profit', desc: 'Margins, cost & profit', icon: Coins, tone: 'text-violet-400 border-violet-500/30 bg-violet-500/[0.07]' },
-  { page: 'fuelPurchases', action: 'addPurchase', label: 'Add Purchase', desc: 'Stock bought from supplier', icon: ShoppingBag, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
+  { page: 'fuelPurchases', action: 'addPurchase', label: 'Add White-Oil Purchase', desc: 'Diesel & petrol bought directly', icon: ShoppingBag, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
   { page: 'fuelExpenses', action: 'addExpense', label: 'Add Expense', desc: 'Operational spending', icon: Receipt, tone: 'text-violet-400 border-violet-500/30 bg-violet-500/[0.07]' },
-  { page: 'fuelDebts', action: 'addCreditCustomer', label: 'Add Credit Customer', desc: 'Limits & balances', icon: HandCoins, tone: 'text-amber-400 border-amber-500/30 bg-amber-500/[0.07]' },
-  { page: 'fuelPaidDebts', action: 'recordRepayment', label: 'Record Debt Repayment', desc: 'Partial payments welcome', icon: Banknote, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
+  { page: 'fuelDaily', label: 'Record Debts & Repayments', desc: 'Credit, paid debts — in daily records', icon: HandCoins, tone: 'text-amber-400 border-amber-500/30 bg-amber-500/[0.07]' },
+  { page: 'fuelPayments', action: 'depositCash', label: 'Deposit Cash to Bank', desc: 'Move cash at hand into the bank', icon: Landmark, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
   { page: 'fuelSetup', action: 'addStation', label: 'Add Station or Salesperson', desc: 'Stations & staff', icon: MapPinned, tone: 'text-violet-400 border-violet-500/30 bg-violet-500/[0.07]' },
   { page: 'fuelProducts', action: 'addProduct', label: 'Add Product or Update Prices', desc: 'Buying & selling prices', icon: Package, tone: 'text-emerald-400 border-emerald-500/30 bg-emerald-500/[0.07]' },
 ];
@@ -93,11 +93,11 @@ export default function FuelSuiteHome({ onNavigate }: FuelSuiteHomeProps) {
     const cashSalesMonth = inMonth(scopedSales).filter((s: any) => !s.onCredit).reduce((a, s: any) => a + s.total, 0);
     const purchasesMonth = inMonth(scopedPurchases).reduce((a, p: any) => a + p.totalCost, 0);
     const expensesMonth = inMonth(scopedExpenses).reduce((a, e: any) => a + e.amount, 0);
-    const paymentsMonth = inMonth(scopedPayments).reduce((a, p: any) => a + p.amount, 0);
+    const paymentsMonth = inMonth(scopedPayments).filter(p => p.kind !== 'bank-deposit').reduce((a, p) => a + p.amount, 0);
 
     // ---- Money position (all time, within scope) ----
     const cashSalesAll = scopedSales.filter(s => !s.onCredit).reduce((a, s) => a + s.total, 0);
-    const receivedAll = scopedPayments.reduce((a, p) => a + p.amount, 0);
+    const receivedAll = scopedPayments.filter(p => p.kind !== 'bank-deposit').reduce((a, p) => a + p.amount, 0);
     const spentAll = scopedPurchases.reduce((a, p) => a + p.totalCost, 0);
     const outstanding = scopedCustomers.reduce((a, c) => a + (c.balance || 0), 0);
 

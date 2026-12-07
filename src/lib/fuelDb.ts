@@ -150,6 +150,9 @@ export interface FuelExpense {
   paymentMethod: string;
   reference?: string;
   note?: string;
+  /** Where the expense was created. Daily-record expenses are locked here and
+   *  can only be changed from the Daily Fuel Records page. */
+  source?: 'daily-records' | 'expenses';
   createdBy?: string;
   createdAt: number;
   updatedAt: number;
@@ -195,7 +198,10 @@ export interface FuelPayment {
   stationId?: string;        // station where the money was received; undefined = Unassigned
   stationName?: string;
   amount: number;
-  method: string;            // M-Pesa | Cash at Hand | Bank | Other
+  method: string;            // M-Pesa (Till) | Cash at Hand | Bank Deposit
+  /** receipt = money received from sales; bank-deposit = cash moved to bank. */
+  kind?: 'receipt' | 'bank-deposit';
+  bankName?: string;         // bank receiving a cash deposit
   reference?: string;
   note?: string;
   createdBy?: string;
@@ -641,6 +647,41 @@ export async function createFuelProductCategory(name: string) {
 export async function deleteFuelExpenseCategory(id: string, name: string) {
   await fuelDelete(COLLECTIONS.expenseCategories, id);
   await logFuelAudit({ area: 'Expenses', action: 'category-delete', entityLabel: name });
+}
+
+/**
+ * Removes duplicate expense-type records that share the same name (ignoring
+ * case and surrounding spaces). It only deletes the extra type definitions;
+ * every past expense keeps its category name and amount untouched.
+ */
+export async function removeDuplicateFuelExpenseCategories(categories: FuelExpenseCategory[]) {
+  const groups = new Map<string, FuelExpenseCategory[]>();
+  categories.forEach(c => {
+    const key = c.name.trim().toLowerCase();
+    if (!key) return;
+    const group = groups.get(key) || [];
+    group.push(c);
+    groups.set(key, group);
+  });
+
+  let removed = 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const extras = group.slice(1);
+    for (const extra of extras) {
+      await fuelDelete(COLLECTIONS.expenseCategories, extra.id);
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    await logFuelAudit({
+      area: 'Expenses',
+      action: 'category-dedupe',
+      entityLabel: `${removed} duplicate expense type${removed === 1 ? '' : 's'}`,
+      details: 'Duplicate type names removed; expense records and totals were not changed.',
+    });
+  }
+  return removed;
 }
 
 /** Seeds the default categories once (safe to call repeatedly). */
