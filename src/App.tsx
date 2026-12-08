@@ -27,6 +27,7 @@ import FireLEIcon from './components/FireLEIcon';
 import StationSeeder from './components/StationSeeder';
 import DeliveryStationBackfill from './components/DeliveryStationBackfill';
 import DeliveryDocumentBackfill from './components/DeliveryDocumentBackfill';
+import PaymentAllocationBackfill from './components/PaymentAllocationBackfill';
 import { Fuel, LogIn, RefreshCcw, Printer, Menu, AlertTriangle, User, PanelLeft, Moon, Sun } from 'lucide-react';
 import { format } from 'date-fns';
 import { useProducts, addProduct, deleteProduct } from './lib/operationsDb';
@@ -192,6 +193,7 @@ function AuthenticatedApp() {
       <StationSeeder />
       <DeliveryStationBackfill />
       <DeliveryDocumentBackfill />
+      <PaymentAllocationBackfill />
 
       {/* Mobile Sidebar Overlay */}
       {isMobileMenuOpen && (
