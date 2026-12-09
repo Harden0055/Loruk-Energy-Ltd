@@ -671,13 +671,11 @@ export default function StationDashboard({
       const fleetSpend = filteredFleet.reduce((s, f) => s + f.amount, 0);
       const fleetQty = filteredFleet.reduce((s, f) => s + f.quantity, 0);
 
-      // Table-only report: no KPI cards, summaries or chart. The header carries
-      // only company/scope information and the body is the delivery and fleet ledgers.
+      // Page 1 is a graphical overview placed below the header boxes. The
+      // detailed delivery and fleet ledgers follow on the next pages.
       const currentY = await setupPdfHeader({
         doc,
-        title: isCombined
-          ? `DELIVERIES & FLEET FUELLING REPORT - ${customerName} (ALL STATIONS)`
-          : `DELIVERIES & FLEET FUELLING REPORT - ${stationLabel}`,
+        title: 'DELIVERIES & FLEET FUELLING',
         leftBoxLines: [
           'Loruk Energy Limited',
           isCombined ? `Scope: All ${scopeStations.length} stations` : `Station: ${stationLabel}`,
@@ -723,6 +721,140 @@ export default function StationDashboard({
       };
 
       let cursor = currentY + 8;
+
+      // ---- Page 1: grouped bar chart of deliveries profit vs fleet spend.
+      const chartMap = new Map<string, { profit: number; spend: number }>();
+      filteredDeliveries.forEach(r => {
+        const key = r.product || '—';
+        const entry = chartMap.get(key) || { profit: 0, spend: 0 };
+        entry.profit += r.margin || 0;
+        chartMap.set(key, entry);
+      });
+      filteredFleet.forEach(f => {
+        const key = f.product || '—';
+        const entry = chartMap.get(key) || { profit: 0, spend: 0 };
+        entry.spend += f.amount || 0;
+        chartMap.set(key, entry);
+      });
+      const chartNames = Array.from(chartMap.keys()).sort((a, b) => {
+        const av = chartMap.get(a)!;
+        const bv = chartMap.get(b)!;
+        return Math.max(bv.profit, bv.spend) - Math.max(av.profit, av.spend);
+      });
+
+      if (chartNames.length > 0) {
+        const compactMoney = (value: number) => {
+          if (value >= 1_000_000) {
+            return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
+          }
+          if (value >= 1_000) return `${Math.round(value / 1_000)}k`;
+          return `${Math.round(value)}`;
+        };
+
+        const chartTitleY = currentY + 12;
+        doc.setTextColor(0, 0, 0);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text('Deliveries Profit vs Fleet Fuelling', 14, chartTitleY);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(90, 90, 90);
+        doc.text(
+          'Profit is litres x station margin. Fleet fuelling is spend recorded against each station.',
+          14,
+          chartTitleY + 4
+        );
+
+        const plotLeft = 34;
+        const plotRight = 194;
+        const plotTop = chartTitleY + 13;
+        const plotBottom = plotTop + 106;
+        const peak = Math.max(
+          1,
+          ...chartNames.map(name => {
+            const entry = chartMap.get(name)!;
+            return Math.max(entry.profit, entry.spend);
+          })
+        );
+
+        // Round the axis maximum up to a readable step.
+        const magnitude = Math.pow(10, Math.floor(Math.log10(peak)));
+        const normalised = peak / magnitude;
+        const niceStep =
+          normalised <= 1 ? 1 : normalised <= 2 ? 2 : normalised <= 2.5 ? 2.5 : normalised <= 5 ? 5 : 10;
+        const scaleMax = niceStep * magnitude;
+
+        // Horizontal grid lines and axis labels.
+        for (let i = 0; i <= 4; i++) {
+          const value = (scaleMax / 4) * i;
+          const y = plotBottom - (value / scaleMax) * (plotBottom - plotTop);
+          doc.setDrawColor(222, 222, 226);
+          doc.setLineWidth(0.2);
+          doc.line(plotLeft, y, plotRight, y);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(110, 110, 110);
+          doc.text(compactMoney(value), plotLeft - 3, y, { align: 'right', baseline: 'middle' });
+        }
+        doc.setFontSize(6.5);
+        doc.setTextColor(110, 110, 110);
+        doc.text('KES', plotLeft - 3, plotTop - 4, { align: 'right' });
+
+        const slotWidth = (plotRight - plotLeft) / chartNames.length;
+        const barWidth = Math.min(11, slotWidth * 0.3);
+
+        chartNames.forEach((name, index) => {
+          const centre = plotLeft + slotWidth * (index + 0.5);
+          const entry = chartMap.get(name)!;
+
+          const profitHeight = (entry.profit / scaleMax) * (plotBottom - plotTop);
+          if (profitHeight > 0.2) {
+            doc.setFillColor(52, 211, 153);
+            doc.rect(centre - barWidth - 1.5, plotBottom - profitHeight, barWidth, profitHeight, 'F');
+          }
+
+          const spendHeight = (entry.spend / scaleMax) * (plotBottom - plotTop);
+          if (spendHeight > 0.2) {
+            doc.setFillColor(129, 140, 248);
+            doc.rect(centre + 1.5, plotBottom - spendHeight, barWidth, spendHeight, 'F');
+          }
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.5);
+          doc.setTextColor(60, 60, 60);
+          const labelLines = doc.splitTextToSize(name, slotWidth - 1);
+          doc.text(labelLines, centre, plotBottom + 4, { align: 'center' });
+        });
+
+        // Baseline and legend.
+        doc.setDrawColor(160, 160, 165);
+        doc.setLineWidth(0.35);
+        doc.line(plotLeft, plotBottom, plotRight, plotBottom);
+
+        const legendY = plotBottom + 12;
+        doc.setFillColor(52, 211, 153);
+        doc.rect(plotLeft, legendY - 2.5, 3, 3, 'F');
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(60, 60, 60);
+        doc.text('Deliveries profit', plotLeft + 5, legendY);
+        doc.setFillColor(129, 140, 248);
+        doc.rect(plotLeft + 50, legendY - 2.5, 3, 3, 'F');
+        doc.text('Fleet fuelling spend', plotLeft + 55, legendY);
+
+        doc.setFontSize(6.5);
+        doc.setTextColor(120, 120, 120);
+        doc.text('Amounts in Kenyan Shillings (KES).', plotLeft, legendY + 6);
+
+        // The ledgers start on a fresh page so the chart always fits cleanly.
+        doc.addPage();
+        cursor = 20;
+      } else {
+        doc.setFontSize(10);
+        doc.setTextColor(0, 0, 0);
+        doc.text('No records match the current filters.', 14, cursor);
+        cursor += 10;
+      }
 
       if (filteredDeliveries.length > 0) {
         if (cursor > 250) {
