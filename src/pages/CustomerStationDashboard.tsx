@@ -224,7 +224,7 @@ export default function CustomerStationDashboard({
         id: f.id,
         date: f.date,
         truck: f.carRegistration || '—',
-        product: (f.product || f.station || 'Fleet fuel').toString(),
+        product: (f.product || '—').toString(),
         quantity: f.litres || 0,
         amount: f.amount || 0,
       }));
