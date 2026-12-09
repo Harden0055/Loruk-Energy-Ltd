@@ -32,9 +32,10 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
   
   const boxY = 50;
   const boxHeight = 45;
+  const hasRightBox = rightBoxLines.length > 0;
   
-  // Left Box
-  doc.roundedRect(14, boxY, 90, boxHeight, 3, 3);
+  // Left Box (full width when there is no right-hand summary box)
+  doc.roundedRect(14, boxY, hasRightBox ? 90 : 182, boxHeight, 3, 3);
   let leftLineY = boxY + 8;
   
   leftBoxLines.forEach((line, index) => {
@@ -45,16 +46,18 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
   });
 
   // Right Box
-  doc.roundedRect(110, boxY, 86, boxHeight, 3, 3);
-  let rightLineY = boxY + 10;
-  
-  rightBoxLines.forEach(line => {
-    doc.setFontSize(11);
-    doc.setFont("helvetica", "normal");
-    doc.text(line.label, 114, rightLineY);
-    doc.text(line.value, 145, rightLineY);
-    rightLineY += 8;
-  });
+  if (hasRightBox) {
+    doc.roundedRect(110, boxY, 86, boxHeight, 3, 3);
+    let rightLineY = boxY + 10;
+    
+    rightBoxLines.forEach(line => {
+      doc.setFontSize(11);
+      doc.setFont("helvetica", "normal");
+      doc.text(line.label, 114, rightLineY);
+      doc.text(line.value, 145, rightLineY);
+      rightLineY += 8;
+    });
+  }
 
   // Returns the Y position after the boxes
   return boxY + boxHeight + 8;

@@ -59,8 +59,10 @@ interface StationView {
 interface DeliveryRow {
   id: string;
   date: number;
+  stationName: string;
   product: string;
   litres: number;
+  marginPerLitre: number;
   margin: number;
   amount: number;
   isSplit: boolean;
@@ -70,10 +72,54 @@ interface DeliveryRow {
 interface FleetRow {
   id: string;
   date: number;
+  stationName: string;
   truck: string;
   product: string;
   quantity: number;
   amount: number;
+}
+
+interface StationOption {
+  value: string;
+  label: string;
+  view?: StationView;
+  combined?: boolean;
+}
+
+/** Sentinel station id that asks the dashboard to aggregate every station of a customer. */
+const COMBINED_PREFIX = 'combined:';
+
+/** Normalise either a customer station record or an operations station into one view model. */
+function buildStationView(opsRec?: StationInfo, csRec?: CustomerStation): StationView | undefined {
+  if (opsRec) {
+    return {
+      id: opsRec.id || opsRec.stationId || csRec?.id,
+      name: opsRec.name,
+      code: opsRec.code,
+      location: opsRec.location,
+      status: opsRec.status,
+      margin: opsRec.margin || csRec?.profitMargin || 0,
+      profitable: opsRec.profitable !== false && csRec?.profitable !== false,
+      customerId: opsRec.customerId || csRec?.customerId,
+      tradingAs: opsRec.tradingAs || 'T/A Loruk Energy Ltd',
+      poBox: opsRec.poBox || 'P.O BOX 342'
+    };
+  }
+  if (csRec) {
+    return {
+      id: csRec.id,
+      name: csRec.name,
+      code: 'STATION',
+      location: csRec.location,
+      status: 'active',
+      margin: csRec.profitMargin || 0,
+      profitable: csRec.profitable !== false,
+      customerId: csRec.customerId,
+      tradingAs: 'T/A Loruk Energy Ltd',
+      poBox: 'P.O BOX 342'
+    };
+  }
+  return undefined;
 }
 
 const toThousands = (v?: number) => {
@@ -115,10 +161,36 @@ export default function StationDashboard({
     filename: string;
   } | null>(null);
 
+  const combinedCustomerId = useMemo(
+    () =>
+      stationId && stationId.startsWith(COMBINED_PREFIX)
+        ? stationId.slice(COMBINED_PREFIX.length) || null
+        : null,
+    [stationId]
+  );
+  const isCombined = !!combinedCustomerId;
+
   // ---- Resolve the station from operations stations first, then customer stations.
   const station: StationView | undefined = useMemo(() => {
     const ops: StationInfo[] = opsStations || [];
     const cs: CustomerStation[] = customerStations || [];
+
+    // Combined scope: a virtual "all stations" station for the customer.
+    if (isCombined && combinedCustomerId) {
+      const cust = customers.find(c => c.id === combinedCustomerId);
+      return {
+        id: `${COMBINED_PREFIX}${combinedCustomerId}`,
+        name: cust ? `All ${cust.name} Stations` : 'All Stations',
+        code: 'ALL',
+        location: '',
+        status: 'active',
+        margin: 0,
+        profitable: true,
+        customerId: combinedCustomerId,
+        tradingAs: 'T/A Loruk Energy Ltd',
+        poBox: 'P.O BOX 342'
+      };
+    }
 
     let foundOps: StationInfo | undefined;
     let foundCs: CustomerStation | undefined;
@@ -204,32 +276,131 @@ export default function StationDashboard({
       tradingAs: 'T/A Loruk Energy Ltd',
       poBox: 'P.O BOX 342'
     };
-  }, [opsStations, customerStations, stationId, stationName]);
+  }, [opsStations, customerStations, customers, stationId, stationName, isCombined, combinedCustomerId]);
 
-  const customer = useMemo(
-    () => customers.find(c => c.id === station?.customerId),
-    [customers, station]
-  );
+  const customer = useMemo(() => {
+    if (isCombined) {
+      return combinedCustomerId ? customers.find(c => c.id === combinedCustomerId) : undefined;
+    }
+    return customers.find(c => c.id === station?.customerId);
+  }, [customers, station, isCombined, combinedCustomerId]);
 
-  const siblingStations = useMemo(() => {
-    if (!station) return [] as CustomerStation[];
-    const sameCustomer = customerStations.filter(
-      s => station.customerId && s.customerId === station.customerId
-    );
-    const list = sameCustomer.length > 0 ? sameCustomer : customerStations;
-    return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-  }, [customerStations, station]);
+  // ---- Every station belonging to the active customer. In single-station mode
+  // this is just the resolved station; in combined mode it is every sibling.
+  const scopeStations = useMemo<StationView[]>(() => {
+    const ops: StationInfo[] = opsStations || [];
+    const cs: CustomerStation[] = customerStations || [];
+
+    if (isCombined && combinedCustomerId) {
+      const views: StationView[] = [];
+      const seen = new Set<string>();
+      const push = (view?: StationView) => {
+        if (!view) return;
+        const key = stationKey(view.name);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        views.push(view);
+      };
+
+      const customerCs = cs.filter(s => s.customerId === combinedCustomerId);
+      for (const s of customerCs) {
+        const matchingOps =
+          ops.find(o => o.id === s.id) ||
+          ops.find(o => stationKey(o.name) === stationKey(s.name));
+        push(buildStationView(matchingOps, s));
+      }
+      for (const o of ops) {
+        if (
+          o.customerId === combinedCustomerId ||
+          customerCs.some(s => stationKey(s.name) === stationKey(o.name))
+        ) {
+          push(buildStationView(o));
+        }
+      }
+      return views.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    return station ? [station] : [];
+  }, [isCombined, combinedCustomerId, customerStations, opsStations, station]);
+
+  // ---- Dropdown options: every station of the customer plus an "All stations"
+  // entry that aggregates them. This also bridges customer stations and
+  // operations stations that only exist in one of the collections.
+  const stationOptions = useMemo<StationOption[]>(() => {
+    if (!station) return [];
+    const customerId = station.customerId || combinedCustomerId || undefined;
+    const ops: StationInfo[] = opsStations || [];
+    const cs: CustomerStation[] = customerStations || [];
+    const views: StationView[] = [];
+    const seen = new Set<string>();
+    const push = (view?: StationView) => {
+      if (!view) return;
+      const key = stationKey(view.name);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      views.push(view);
+    };
+
+    if (customerId) {
+      for (const s of cs.filter(s => s.customerId === customerId)) {
+        push(
+          buildStationView(
+            ops.find(o => o.id === s.id) ||
+              ops.find(o => stationKey(o.name) === stationKey(s.name)),
+            s
+          )
+        );
+      }
+      for (const o of ops) {
+        if (
+          o.customerId === customerId ||
+          cs.some(s => s.customerId === customerId && stationKey(s.name) === stationKey(o.name))
+        ) {
+          push(buildStationView(o));
+        }
+      }
+    }
+    // Fall back to the current station when there is no customer link. Never add
+    // the synthetic combined station as an individual option.
+    if (!isCombined || views.length === 0) push(station);
+    views.sort((a, b) => a.name.localeCompare(b.name));
+
+    const options: StationOption[] = [];
+    if (views.length > 1) {
+      options.push({
+        value: `${COMBINED_PREFIX}${customerId}`,
+        label: `All stations (${views.length})`,
+        combined: true
+      });
+    }
+    for (const view of views) {
+      options.push({
+        value: view.id || view.name,
+        label: view.name,
+        view
+      });
+    }
+    return options;
+  }, [station, customerStations, opsStations, combinedCustomerId, isCombined]);
 
   const marginPerLitre = station?.profitable !== false ? station?.margin || 0 : 0;
 
-  // ---- Delivery rows billed to this station's customer.
+  // ---- Delivery rows billed to this station (or every station in combined mode).
   const allDeliveryRows: DeliveryRow[] = useMemo(() => {
     if (!station) return [];
     const out: DeliveryRow[] = [];
-    const sameCustomerStations = customerStations.filter(
-      s => station.customerId && s.customerId === station.customerId
-    );
-    const singleStation = sameCustomerStations.length === 1;
+    const singleStation = scopeStations.length === 1;
+    const fallbackMargin = singleStation ? marginPerLitre : customer?.profitMargin ?? 0;
+
+    const findScopeStation = (id?: string, name?: string): StationView | undefined => {
+      const key = stationKey(name);
+      return scopeStations.find(
+        v =>
+          (!!id && !!v.id && v.id === id) ||
+          (!!name && stationNameMatches(name, v.name)) ||
+          (!!key && stationKey(v.name) === key)
+      );
+    };
 
     const pushRow = (
       id: string,
@@ -237,16 +408,24 @@ export default function StationDashboard({
       product: string,
       litres: number,
       amount: number,
+      view: StationView | undefined,
       superLitres?: number,
       dieselLitres?: number
     ) => {
       const isSplit = hasSplitHalves(superLitres, dieselLitres);
+      const rate = view
+        ? view.profitable !== false
+          ? view.margin || 0
+          : 0
+        : fallbackMargin;
       out.push({
         id,
         date,
+        stationName: view?.name || (isCombined ? 'Unassigned' : station.name),
         product: product || '—',
         litres,
-        margin: litres * marginPerLitre,
+        marginPerLitre: rate,
+        margin: litres * rate,
         amount,
         isSplit,
         quantityLabel: isSplit ? splitLabel(superLitres, dieselLitres) : formatLitres(litres)
@@ -257,16 +436,16 @@ export default function StationDashboard({
       if (station.customerId && d.customerId !== station.customerId) continue;
 
       if (d.stationEntries && d.stationEntries.length > 0) {
-        const matched = d.stationEntries.filter(
-          e => (station.id && e.stationId === station.id) || stationNameMatches(e.stationName, station.name)
-        );
-        for (const e of matched) {
+        for (const e of d.stationEntries) {
+          const view = findScopeStation(e.stationId, e.stationName);
+          if (!view) continue;
           pushRow(
             `${d.id}-${e.stationId || e.stationName}`,
             d.date,
             e.productType || d.productType,
             e.litres || 0,
             e.amount || 0,
+            view,
             e.superLitres,
             e.dieselLitres
           );
@@ -274,13 +453,12 @@ export default function StationDashboard({
         continue;
       }
 
-      const assigned =
-        (station.id && d.stationId === station.id) ||
-        stationNameMatches(d.stationName, station.name);
+      const view = findScopeStation(d.stationId, d.stationName);
+      const unassigned = !d.stationId && !(d.stationName || '').trim();
 
       // Older untagged deliveries of a single-station customer still belong here.
-      const unassigned = !d.stationId && !(d.stationName || '').trim();
-      if (!assigned && !(singleStation && unassigned)) continue;
+      // In combined mode they are shown as unassigned rather than dropped.
+      if (!view && !(singleStation && unassigned) && !(isCombined && unassigned)) continue;
 
       pushRow(
         d.id,
@@ -288,29 +466,32 @@ export default function StationDashboard({
         d.productType,
         d.litres || 0,
         d.totalAmount || 0,
+        view,
         d.superLitres,
         d.dieselLitres
       );
     }
 
     return out.sort((a, b) => b.date - a.date);
-  }, [deliveries, station, customerStations, marginPerLitre]);
+  }, [deliveries, station, customerStations, marginPerLitre, scopeStations, isCombined, customer]);
 
-  // ---- Fleet fuelling recorded at this station.
+  // ---- Fleet fuelling recorded at this station (or every station in combined mode).
   const allFleetRows: FleetRow[] = useMemo(() => {
     if (!station) return [];
+    const matchView = (name?: string) => scopeStations.find(v => stationNameMatches(name, v.name));
     return (fleetExpenses || [])
-      .filter(f => stationNameMatches(f.station, station.name))
+      .filter(f => !!matchView(f.station))
       .map(f => ({
         id: f.id,
         date: f.date,
+        stationName: matchView(f.station)?.name || f.station || '—',
         truck: f.carRegistration || '—',
         product: (f.product || 'Fleet fuel').toString(),
         quantity: f.litres || 0,
         amount: f.amount || 0
       }))
       .sort((a, b) => b.date - a.date);
-  }, [fleetExpenses, station]);
+  }, [fleetExpenses, station, scopeStations]);
 
   const inRange = (ts?: number) => {
     const t = ts || 0;
@@ -327,6 +508,7 @@ export default function StationDashboard({
       if (!term) return true;
       return (
         r.product.toLowerCase().includes(term) ||
+        r.stationName.toLowerCase().includes(term) ||
         format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
       );
     });
@@ -340,6 +522,7 @@ export default function StationDashboard({
       if (!term) return true;
       return (
         r.truck.toLowerCase().includes(term) ||
+        r.stationName.toLowerCase().includes(term) ||
         r.product.toLowerCase().includes(term) ||
         format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
       );
@@ -368,9 +551,10 @@ export default function StationDashboard({
       fleetTotal,
       fleetLitres,
       fleetCount: filteredFleet.length,
-      netPosition: totalMargin - fleetTotal
+      netPosition: totalMargin - fleetTotal,
+      effectiveMargin: totalLitres > 0 ? totalMargin / totalLitres : marginPerLitre
     };
-  }, [filteredDeliveries, filteredFleet]);
+  }, [filteredDeliveries, filteredFleet, marginPerLitre]);
 
   const chartData = useMemo(() => {
     const byDay = new Map<string, { label: string; quantity: number; amount: number; ts: number }>();
@@ -399,9 +583,17 @@ export default function StationDashboard({
   const openExportDialog = () => {
     const stationLabel = (station?.name || 'station').replace(/\s+/g, '-');
     if (isFleet) {
-      const headers = ['Date', 'Truck', 'Product', 'Quantity', 'Amount (KES)'];
+      const headers = [
+        'Date & Time',
+        ...(isCombined ? ['Station'] : []),
+        'Truck / Vehicle',
+        'Product',
+        'Quantity (Litres)',
+        'Amount (KES)'
+      ];
       const rows = filteredFleet.map(f => [
         format(f.date, 'yyyy-MM-dd HH:mm'),
+        ...(isCombined ? [f.stationName] : []),
         f.truck,
         f.product,
         f.quantity.toFixed(2),
@@ -409,12 +601,21 @@ export default function StationDashboard({
       ]);
       setExportData({ headers, rows, filename: `${stationLabel}-fleet-fuelling` });
     } else {
-      const headers = ['Date', 'Product', 'Quantity', 'Margin (KES/L)', 'Profit (KES)', 'Amount (KES)'];
+      const headers = [
+        'Date & Time',
+        ...(isCombined ? ['Station'] : []),
+        'Product',
+        'Quantity (Litres)',
+        'Margin (KES/L)',
+        'Profit (KES)',
+        'Amount (KES)'
+      ];
       const rows = filteredDeliveries.map(r => [
         format(r.date, 'yyyy-MM-dd HH:mm'),
+        ...(isCombined ? [r.stationName] : []),
         r.product,
         r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
-        marginPerLitre.toFixed(2),
+        r.marginPerLitre.toFixed(2),
         r.margin.toFixed(2),
         r.amount.toFixed(2)
       ]);
@@ -469,144 +670,170 @@ export default function StationDashboard({
       const deliveryQty = filteredDeliveries.reduce((s, r) => s + r.litres, 0);
       const fleetSpend = filteredFleet.reduce((s, f) => s + f.amount, 0);
       const fleetQty = filteredFleet.reduce((s, f) => s + f.quantity, 0);
-      const netPosition = deliveryProfit - fleetSpend;
-      const money = (v: number) =>
-        `Ksh ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+      // Table-only report: no KPI cards, summaries or chart. The header carries
+      // only company/scope information and the body is the delivery and fleet ledgers.
       const currentY = await setupPdfHeader({
         doc,
-        title: `STATION DELIVERIES & FLEET FUELLING REPORT - ${stationLabel}`,
+        title: isCombined
+          ? `DELIVERIES & FLEET FUELLING REPORT - ${customerName} (ALL STATIONS)`
+          : `DELIVERIES & FLEET FUELLING REPORT - ${stationLabel}`,
         leftBoxLines: [
           'Loruk Energy Limited',
-          `Station: ${stationLabel}`,
+          isCombined ? `Scope: All ${scopeStations.length} stations` : `Station: ${stationLabel}`,
           `Customer: ${customerName}`,
+          ...(dateFrom || dateTo
+            ? [`Period: ${dateFrom || 'start'} to ${dateTo || 'today'}`]
+            : []),
           'P.O BOX 342'
-        ].filter(Boolean),
-        rightBoxLines: [
-          { label: 'Deliveries Profit :', value: money(deliveryProfit) },
-          { label: 'Fleet Fueling :', value: money(fleetSpend) },
-          { label: 'Difference :', value: money(netPosition) }
-        ]
-      });
-
-      // ---- Page 1: summary + chart (deliveries profit vs fleet spend per product).
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('Summary', 14, currentY + 8);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(9);
-      doc.text(`Customer deliveries profit (margin): ${money(deliveryProfit)}`, 14, currentY + 13);
-      doc.text(`Customer deliveries billed amount: ${money(deliveryAmount)}`, 14, currentY + 18);
-      doc.text(`Fleet fuelling spend at this station: ${money(fleetSpend)}`, 14, currentY + 23);
-      doc.text(`Net position (profit less fleet fuelling): ${money(netPosition)}`, 14, currentY + 28);
-
-      const prodMap = new Map<string, { profit: number; spend: number }>();
-      filteredDeliveries.forEach(r => {
-        const p = r.product || '—';
-        const e = prodMap.get(p) || { profit: 0, spend: 0 };
-        e.profit += r.margin || 0;
-        prodMap.set(p, e);
-      });
-      filteredFleet.forEach(f => {
-        const p = f.product || '—';
-        const e = prodMap.get(p) || { profit: 0, spend: 0 };
-        e.spend += f.amount || 0;
-        prodMap.set(p, e);
-      });
-      const prodNames = Array.from(prodMap.keys());
-      const chartMax = Math.max(
-        1,
-        ...prodNames.map(p => Math.max(prodMap.get(p)!.profit, prodMap.get(p)!.spend))
-      );
-      const chartLeft = 14;
-      const chartRight = 196;
-      const chartTop = 46;
-      const chartBottom = 100;
-      const slot = (chartRight - chartLeft - 10) / Math.max(1, prodNames.length);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.text('Deliveries profit vs fleet fuelling', 14, chartTop - 4);
-      prodNames.forEach((p, i) => {
-        const e = prodMap.get(p)!;
-        const x = chartLeft + i * slot;
-        const h1 = (e.profit / chartMax) * (chartBottom - chartTop);
-        const h2 = (e.spend / chartMax) * (chartBottom - chartTop);
-        if (h1 > 0.1) {
-          doc.setFillColor(52, 211, 153);
-          doc.rect(x, chartBottom - h1, slot * 0.32, h1, 'F');
-        }
-        if (h2 > 0.1) {
-          doc.setFillColor(129, 140, 248);
-          doc.rect(x + slot * 0.34, chartBottom - h2, slot * 0.32, h2, 'F');
-        }
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7);
-        doc.text(String(p).slice(0, 12), x, chartBottom + 4);
-      });
-      doc.setFontSize(7);
-      doc.setTextColor(52, 211, 153);
-      doc.text('■ Deliveries profit', chartLeft, chartBottom + 10);
-      doc.setTextColor(129, 140, 248);
-      doc.text('■ Fleet fuelling', chartLeft + 40, chartBottom + 10);
-
-      // ---- Page 2: deliveries ledger.
-      doc.addPage();
-      doc.setTextColor(0, 0, 0);
-      autoTable(doc, {
-        startY: 20,
-        theme: 'grid',
-        head: [['Date', 'Product', 'Quantity', 'Margin (KES/L)', 'Profit (KES)', 'Amount (KES)']],
-        body: filteredDeliveries.map(r => [
-          format(r.date, 'yyyy-MM-dd HH:mm'),
-          r.product,
-          r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
-          marginPerLitre.toFixed(2),
-          r.margin.toFixed(2),
-          r.amount.toFixed(2)
-        ]),
-        foot: [
-          ['', '', deliveryQty.toFixed(2), '', `Ksh ${deliveryProfit.toLocaleString()}`, `Ksh ${deliveryAmount.toLocaleString()}`]
         ],
-        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
-        bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
-        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
-        columnStyles: {
-          2: { halign: 'right' },
-          3: { halign: 'right' },
-          4: { halign: 'right' },
-          5: { halign: 'right' }
-        }
+        rightBoxLines: []
       });
 
-      // ---- Page 3: fleet fuelling.
-      doc.addPage();
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('Fleet Fuelling', 14, 20);
-      doc.setFont('helvetica', 'normal');
-      autoTable(doc, {
-        startY: 26,
-        theme: 'grid',
-        head: [['Date', 'Truck', 'Product', 'Quantity', 'Amount (KES)']],
-        body: filteredFleet.map(f => [
-          format(f.date, 'yyyy-MM-dd HH:mm'),
-          f.truck,
-          f.product,
-          f.quantity.toFixed(2),
-          f.amount.toFixed(2)
-        ]),
-        foot: [['', '', '', fleetQty.toFixed(2), `Ksh ${fleetSpend.toLocaleString()}`]],
-        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
-        bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200], fontSize: 7 },
-        footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
-        columnStyles: {
-          3: { halign: 'right' },
-          4: { halign: 'right' }
-        }
-      });
+      const headStyles = {
+        fillColor: [245, 245, 245] as [number, number, number],
+        textColor: [0, 0, 0] as [number, number, number],
+        fontStyle: 'bold' as const,
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number]
+      };
+      const bodyStyles = {
+        textColor: [0, 0, 0] as [number, number, number],
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number],
+        fontSize: 6.8,
+        cellPadding: 1.2
+      };
+      const footStyles = {
+        fillColor: [245, 245, 245] as [number, number, number],
+        textColor: [0, 0, 0] as [number, number, number],
+        fontStyle: 'bold' as const,
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number],
+        fontSize: 6.8
+      };
+      const tableMargin = { left: 14, right: 14 };
+      const sectionTitle = (label: string, y: number) => {
+        doc.setTextColor(0, 0, 0);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9);
+        doc.text(label.toUpperCase(), 14, y);
+        doc.setFont('helvetica', 'normal');
+        return y + 3;
+      };
 
-      const finalY = (doc as any).lastAutoTable.finalY + 10;
-      addPdfFooter(doc, finalY, stationLabel, 'P.O BOX 342');
+      let cursor = currentY + 8;
+
+      if (filteredDeliveries.length > 0) {
+        if (cursor > 250) {
+          doc.addPage();
+          cursor = 20;
+        }
+        cursor = sectionTitle('Customer Deliveries', cursor);
+        const head = [
+          'Date & Time',
+          ...(isCombined ? ['Station'] : []),
+          'Product',
+          'Quantity (Litres)',
+          'Margin (KES/L)',
+          'Profit (KES)',
+          'Amount (KES)'
+        ];
+        const foot = isCombined
+          ? [['', '', '', deliveryQty.toFixed(2), '', deliveryProfit.toFixed(2), deliveryAmount.toFixed(2)]]
+          : [['', '', deliveryQty.toFixed(2), '', deliveryProfit.toFixed(2), deliveryAmount.toFixed(2)]];
+
+        autoTable(doc, {
+          startY: cursor,
+          theme: 'grid',
+          margin: tableMargin,
+          head: [head],
+          body: filteredDeliveries.map(r => [
+            format(r.date, 'dd-MMM-yyyy HH:mm'),
+            ...(isCombined ? [r.stationName] : []),
+            r.product,
+            r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
+            r.marginPerLitre.toFixed(2),
+            r.margin.toFixed(2),
+            r.amount.toFixed(2)
+          ]),
+          foot,
+          headStyles,
+          bodyStyles,
+          footStyles,
+          columnStyles: isCombined
+            ? {
+                3: { halign: 'right' },
+                4: { halign: 'right' },
+                5: { halign: 'right' },
+                6: { halign: 'right' }
+              }
+            : {
+                2: { halign: 'right' },
+                3: { halign: 'right' },
+                4: { halign: 'right' },
+                5: { halign: 'right' }
+              }
+        });
+        cursor = (doc as any).lastAutoTable.finalY + 10;
+      }
+
+      if (filteredFleet.length > 0) {
+        if (cursor > 250) {
+          doc.addPage();
+          cursor = 20;
+        }
+        cursor = sectionTitle('Fleet Fuelling', cursor);
+        const head = [
+          'Date & Time',
+          ...(isCombined ? ['Station'] : []),
+          'Truck / Vehicle',
+          'Product',
+          'Quantity (Litres)',
+          'Amount (KES)'
+        ];
+        const foot = isCombined
+          ? [['', '', '', '', fleetQty.toFixed(2), fleetSpend.toFixed(2)]]
+          : [['', '', '', fleetQty.toFixed(2), fleetSpend.toFixed(2)]];
+
+        autoTable(doc, {
+          startY: cursor,
+          theme: 'grid',
+          margin: tableMargin,
+          head: [head],
+          body: filteredFleet.map(f => [
+            format(f.date, 'dd-MMM-yyyy HH:mm'),
+            ...(isCombined ? [f.stationName] : []),
+            f.truck,
+            f.product,
+            f.quantity.toFixed(2),
+            f.amount.toFixed(2)
+          ]),
+          foot,
+          headStyles,
+          bodyStyles,
+          footStyles,
+          columnStyles: isCombined
+            ? {
+                4: { halign: 'right' },
+                5: { halign: 'right' }
+              }
+            : {
+                3: { halign: 'right' },
+                4: { halign: 'right' }
+              }
+        });
+        cursor = (doc as any).lastAutoTable.finalY + 10;
+      }
+
+      if (filteredDeliveries.length === 0 && filteredFleet.length === 0) {
+        doc.setFontSize(10);
+        doc.setTextColor(0, 0, 0);
+        doc.text('No records match the current filters.', 14, cursor);
+        cursor += 10;
+      }
+
+      addPdfFooter(doc, cursor, stationLabel, 'P.O BOX 342');
       doc.save(`${filename}.pdf`);
     }
   };
@@ -636,7 +863,7 @@ export default function StationDashboard({
     );
   }
 
-  const rateLabel = marginPerLitre > 0 ? `${formatCurrency(marginPerLitre)}/L` : '—';
+  const rateLabel = totals.effectiveMargin > 0 ? `${formatCurrency(totals.effectiveMargin)}/L` : '—';
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -664,11 +891,18 @@ export default function StationDashboard({
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border bg-emerald-500/10 text-emerald-400 border-emerald-500/25">
                   ● {station.status === 'inactive' ? 'INACTIVE' : 'OPERATING'}
                 </span>
-                {station.location && (
+                {isCombined ? (
                   <span className="inline-flex items-center gap-1 text-xs text-theme-text-muted font-medium">
                     <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-                    {station.location}
+                    {scopeStations.length} stations
                   </span>
+                ) : (
+                  station.location && (
+                    <span className="inline-flex items-center gap-1 text-xs text-theme-text-muted font-medium">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                      {station.location}
+                    </span>
+                  )
                 )}
                 <span
                   className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
@@ -677,8 +911,12 @@ export default function StationDashboard({
                       : 'bg-amber-500/10 text-amber-400 border-amber-500/25'
                   }`}
                 >
-                  <Percent className="w-2.5 h-2.5" />
-                  {station.profitable ? `${formatCurrency(station.margin || 0)}/L margin` : 'Profit off'}
+                  {isCombined ? <Building2 className="w-2.5 h-2.5" /> : <Percent className="w-2.5 h-2.5" />}
+                  {isCombined
+                    ? 'Combined view'
+                    : station.profitable
+                      ? `${formatCurrency(station.margin || 0)}/L margin`
+                      : 'Profit off'}
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-theme-text tracking-tight mt-1 truncate">
@@ -688,26 +926,35 @@ export default function StationDashboard({
                 {station.tradingAs || 'T/A Loruk Energy Ltd'}
                 {station.poBox ? ` • ${station.poBox}` : ''}
                 {customer ? ` • ${customer.name}` : ''}
+                {isCombined ? ` • ${scopeStations.length} stations combined` : ''}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-            {siblingStations.length > 1 && onNavigateToStation && (
+            {stationOptions.length > 1 && onNavigateToStation && (
               <div className="flex items-center gap-2 bg-theme-panel border border-theme-border rounded-xl px-3 py-2">
                 <Building2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <select
-                  value={station.id || ''}
+                  value={isCombined ? `${COMBINED_PREFIX}${combinedCustomerId}` : station.id || station.name}
                   onChange={e => {
-                    const sel = siblingStations.find(s => s.id === e.target.value);
-                    if (sel) onNavigateToStation(sel.id!, sel.name);
+                    const value = e.target.value;
+                    if (value.startsWith(COMBINED_PREFIX)) {
+                      onNavigateToStation(
+                        value,
+                        customer?.name ? `All ${customer.name} stations` : 'All stations'
+                      );
+                      return;
+                    }
+                    const opt = stationOptions.find(o => o.value === value);
+                    if (opt?.view) onNavigateToStation(opt.value, opt.view.name);
                   }}
-                  className="bg-transparent text-xs font-bold text-theme-text focus:outline-none cursor-pointer pr-2 max-w-[180px]"
-                  title="Switch station"
+                  className="bg-transparent text-xs font-bold text-theme-text focus:outline-none cursor-pointer pr-2 max-w-[190px]"
+                  title="Switch station or view all stations"
                 >
-                  {siblingStations.map(s => (
-                    <option key={s.id} value={s.id} className="bg-[#09090B] text-theme-text">
-                      {s.name}
+                  {stationOptions.map(o => (
+                    <option key={o.value} value={o.value} className="bg-[#09090B] text-theme-text">
+                      {o.label}
                     </option>
                   ))}
                 </select>
@@ -748,11 +995,13 @@ export default function StationDashboard({
             </div>
             <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
               <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Margin</p>
+                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">
+                  {isCombined ? 'Avg. Margin' : 'Margin'}
+                </p>
                 <Percent className="w-4 h-4 text-violet-400" />
               </div>
               <div className="mt-2 text-2xl font-black font-mono text-violet-300">{rateLabel}</div>
-              <p className="text-[10px] text-theme-text-muted">per litre</p>
+              <p className="text-[10px] text-theme-text-muted">{isCombined ? 'blended per litre' : 'per litre'}</p>
             </div>
             <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
               <div className="flex justify-between items-start">
@@ -953,9 +1202,12 @@ export default function StationDashboard({
             <table className="modern-table">
               <thead>
                 <tr className="modern-tr">
-                  <th className="modern-th">Date</th>
+                  <th className="modern-th">Date &amp; Time</th>
+                  {isCombined && <th className="modern-th">Station</th>}
                   <th className="modern-th">Product</th>
-                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">Quantity</th>
+                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">
+                    Quantity (Litres)
+                  </th>
                   <th className="modern-th text-right">Margin (KES/L)</th>
                   <th className="modern-th text-right">Profit (KES)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
@@ -964,7 +1216,7 @@ export default function StationDashboard({
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {filteredDeliveries.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
                       No deliveries for this filter
                     </td>
                   </tr>
@@ -972,8 +1224,11 @@ export default function StationDashboard({
                   filteredDeliveries.map(r => (
                     <tr key={r.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(r.date, 'dd-MMM-yyyy')}
+                        {format(r.date, 'dd-MMM-yyyy HH:mm')}
                       </td>
+                      {isCombined && (
+                        <td className="modern-td text-xs text-theme-text whitespace-nowrap">{r.stationName}</td>
+                      )}
                       <td className="modern-td">
                         <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
                           {r.product}
@@ -990,7 +1245,7 @@ export default function StationDashboard({
                         )}
                       </td>
                       <td className="modern-td text-right font-mono text-violet-300">
-                        {marginPerLitre.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {r.marginPerLitre.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="modern-td text-right font-mono font-bold text-amber-300">
                         {r.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1005,14 +1260,17 @@ export default function StationDashboard({
               {filteredDeliveries.length > 0 && (
                 <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
                   <tr>
-                    <td colSpan={2} className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted">
+                    <td
+                      colSpan={isCombined ? 3 : 2}
+                      className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted"
+                    >
                       Summary
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
                       {totals.totalLitres.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
-                      {marginPerLitre.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {totals.effectiveMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">
                       {totals.totalMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1030,17 +1288,18 @@ export default function StationDashboard({
             <table className="modern-table">
               <thead>
                 <tr className="modern-tr">
-                  <th className="modern-th">Date</th>
-                  <th className="modern-th">Truck</th>
+                  <th className="modern-th">Date &amp; Time</th>
+                  {isCombined && <th className="modern-th">Station</th>}
+                  <th className="modern-th">Truck / Vehicle</th>
                   <th className="modern-th">Product</th>
-                  <th className="modern-th text-right">Quantity</th>
+                  <th className="modern-th text-right">Quantity (Litres)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {filteredFleet.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    <td colSpan={isCombined ? 6 : 5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
                       No fleet fuelling for this filter
                     </td>
                   </tr>
@@ -1048,8 +1307,11 @@ export default function StationDashboard({
                   filteredFleet.map(f => (
                     <tr key={f.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(f.date, 'dd-MMM-yyyy')}
+                        {format(f.date, 'dd-MMM-yyyy HH:mm')}
                       </td>
+                      {isCombined && (
+                        <td className="modern-td text-xs text-theme-text whitespace-nowrap">{f.stationName}</td>
+                      )}
                       <td className="modern-td text-theme-text">{f.truck}</td>
                       <td className="modern-td">
                         <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-violet-500/10 text-violet-300 border border-violet-500/25">
@@ -1069,7 +1331,10 @@ export default function StationDashboard({
               {filteredFleet.length > 0 && (
                 <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
                   <tr>
-                    <td colSpan={3} className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted">
+                    <td
+                      colSpan={isCombined ? 4 : 3}
+                      className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted"
+                    >
                       Summary
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">

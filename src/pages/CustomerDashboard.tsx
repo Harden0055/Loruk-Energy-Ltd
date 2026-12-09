@@ -1415,6 +1415,22 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             <Building2 className="w-3.5 h-3.5 text-emerald-400" />
             Stations ({customerStations.length})
           </span>
+          {customerStations.length > 1 && (
+            <button
+              type="button"
+              onClick={() =>
+                onNavigateToStation?.(
+                  `combined:${customerId}`,
+                  customer?.name ? `All ${customer.name} stations` : 'All stations'
+                )
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-300 hover:text-violet-200 text-xs font-bold transition-colors cursor-pointer"
+              title="Open combined data for all stations"
+            >
+              <Building2 className="w-3 h-3" />
+              All Stations
+            </button>
+          )}
           {[...customerStations]
             .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
             .map(st => (
