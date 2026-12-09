@@ -3,7 +3,7 @@ import { db, auth } from './firebase';
 import { Customer, CustomerStation, Delivery, Payment, FleetExpense, StationReport, Adjustment, Truck, CustomerInvoice, DeliveryNote, PaymentAccount } from '../types';
 import { useState, useEffect } from 'react';
 import { useAuth } from './auth';
-import { rebuildCustomerInvoiceAllocations } from './documents';
+import { rebuildCustomerInvoiceAllocations, fetchCustomerInvoices, fetchCustomerPayments } from './documents';
 import { 
   isQuotaExceeded, markQuotaExceeded, getLocalCollection, addLocalDoc, updateLocalDoc, deleteLocalDoc
 } from './localDbFallback';
@@ -457,7 +457,26 @@ export const createPayment = async (data: Omit<Payment, 'id' | 'updatedBy' | 'ac
     payload
   );
   try {
-    await rebuildCustomerInvoiceAllocations(data.customerId);
+    const [invoices, payments] = await Promise.all([
+      fetchCustomerInvoices(data.customerId),
+      fetchCustomerPayments(data.customerId)
+    ]);
+    const createdId = (result as any)?.id;
+    const createdPayment = {
+      ...data,
+      id: createdId || `local_${payload.createdAt}`,
+      createdAt: payload.createdAt,
+      updatedBy: userEmail,
+      actionType: 'create' as const
+    } as Payment;
+    // Include the payment we just wrote even if the read snapshot lags behind.
+    const mergedPayments = createdId
+      ? [...payments.filter(payment => payment.id !== createdId), createdPayment]
+      : [...payments, createdPayment];
+    await rebuildCustomerInvoiceAllocations(data.customerId, {
+      invoices,
+      payments: mergedPayments
+    });
   } catch (error) {
     console.warn('Invoice allocation could not be rebuilt after payment', error);
   }

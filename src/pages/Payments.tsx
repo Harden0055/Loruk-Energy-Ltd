@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment, usePaymentAccounts } from '../lib/db';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber } from '../lib/utils';
 import { useAuth } from '../lib/auth';
-import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X, CreditCard } from 'lucide-react';
+import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X, CreditCard, Wallet, CheckCircle2, Layers } from 'lucide-react';
 import { format } from 'date-fns';
 import { Payment } from '../types';
 import AIInputModal from '../components/AIInputModal';
@@ -56,10 +56,53 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
     }
   };
 
-  const filtered = payments.filter(p => {
-    const cust = customers.find(c => c.id === p.customerId);
-    return cust?.name.toLowerCase().includes(search.toLowerCase());
-  }).sort((a, b) => b.date - a.date);
+  const filtered = useMemo(
+    () =>
+      payments
+        .filter(p => {
+          const name = customers.find(c => c.id === p.customerId)?.name || 'Unknown';
+          return name.toLowerCase().includes(search.toLowerCase());
+        })
+        .sort((a, b) => b.date - a.date),
+    [payments, customers, search]
+  );
+
+  const summary = useMemo(() => {
+    let total = 0;
+    let allocated = 0;
+    let fullySettled = 0;
+    let partial = 0;
+    let manual = 0;
+    const accountTotals = new Map<string, number>();
+
+    for (const payment of filtered) {
+      const amount = Number(payment.amount) || 0;
+      const applied = Math.min(
+        amount,
+        (payment.allocations || []).reduce((sum, allocation) => sum + (Number(allocation.amount) || 0), 0)
+      );
+      total += amount;
+      allocated += applied;
+      if (!payment.allocations || payment.allocations.length === 0) manual += 1;
+      else if (applied + 0.005 < amount) partial += 1;
+      else fullySettled += 1;
+      const accountKey = payment.paymentAccountId || 'default';
+      accountTotals.set(accountKey, (accountTotals.get(accountKey) || 0) + amount);
+    }
+
+    const unallocated = Math.max(0, total - allocated);
+    return {
+      total,
+      allocated,
+      unallocated,
+      count: filtered.length,
+      fullySettled,
+      partial,
+      manual,
+      accountCount: accountTotals.size,
+      coverage: total > 0 ? (allocated / total) * 100 : 0
+    };
+  }, [filtered]);
 
   return (
     <div className="space-y-6">
@@ -112,6 +155,80 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
         />
       )}
 
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="glass-panel rounded-xl p-4 border border-emerald-500/30 bg-emerald-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Received</p>
+            <Wallet className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="mt-2 text-xl sm:text-2xl font-black font-mono text-emerald-400 truncate">
+            {formatCurrency(summary.total)}
+          </div>
+          <p className="text-[10px] text-theme-text-muted">
+            {summary.count} payment{summary.count === 1 ? '' : 's'}
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Allocated</p>
+            <CheckCircle2 className="w-4 h-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-xl sm:text-2xl font-black font-mono text-violet-300 truncate">
+            {formatCurrency(summary.allocated)}
+          </div>
+          <p className="text-[10px] text-theme-text-muted">{summary.coverage.toFixed(0)}% of received</p>
+        </div>
+
+        <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Unallocated</p>
+            <AlertTriangle className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="mt-2 text-xl sm:text-2xl font-black font-mono text-amber-300 truncate">
+            {formatCurrency(summary.unallocated)}
+          </div>
+          <p className="text-[10px] text-theme-text-muted">
+            {summary.manual + summary.partial} payment{summary.manual + summary.partial === 1 ? '' : 's'} pending
+          </p>
+        </div>
+
+        <div className="glass-panel rounded-xl p-4 border border-indigo-500/30 bg-indigo-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Settled</p>
+            <Layers className="w-4 h-4 text-indigo-300" />
+          </div>
+          <div className="mt-2 text-xl sm:text-2xl font-black font-mono text-indigo-300">
+            {summary.fullySettled}
+          </div>
+          <p className="text-[10px] text-theme-text-muted">
+            fully applied • {summary.accountCount} account{summary.accountCount === 1 ? '' : 's'}
+          </p>
+        </div>
+      </div>
+
+      <div className="glass-panel rounded-xl border border-theme-border p-4">
+        {summary.total > 0 ? (
+          <>
+            <div className="flex justify-between text-[11px] font-bold mb-2">
+              <span className="text-emerald-400">Allocated {summary.coverage.toFixed(0)}%</span>
+              <span className="text-violet-300">Unallocated {(100 - summary.coverage).toFixed(0)}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden flex">
+              <div className="h-full bg-emerald-500" style={{ width: `${summary.coverage}%` }} />
+              <div className="h-full bg-violet-500/70" style={{ width: `${100 - summary.coverage}%` }} />
+            </div>
+            <p className="text-[10px] text-theme-text-muted mt-2">
+              Payments settle the oldest invoice first. Search filters these totals.
+            </p>
+          </>
+        ) : (
+          <p className="text-[11px] text-theme-text-muted text-center py-1">
+            No payments match this filter.
+          </p>
+        )}
+      </div>
+
       <div className="glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
         <div className="overflow-x-auto">
           <table className="modern-table">
@@ -143,21 +260,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
                       'Default account'}
                   </td>
                   <td className="modern-td text-xs font-mono">
-                    {p.allocations && p.allocations.length > 0 ? (
-                      <div className="flex flex-wrap gap-1">
-                        {p.allocations.map(a => (
-                          <span
-                            key={`${p.id}-${a.invoiceId}`}
-                            className="inline-flex px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20"
-                            title={`Invoice ${a.invoiceNumber}: ${formatCurrency(a.amount)}`}
-                          >
-                            #{a.invoiceNumber}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-gray-500">Unallocated</span>
-                    )}
+                    <PaymentAllocationBadges payment={p} />
                   </td>
                   <td className="modern-td">
                     <button 
@@ -416,6 +519,38 @@ interface DeletePaymentProps {
   error: string | null;
   onConfirm: () => void;
   onClose: () => void;
+}
+
+function PaymentAllocationBadges({ payment }: { payment: Payment }) {
+  const allocations = payment.allocations || [];
+  const applied = allocations.reduce((sum, allocation) => sum + (Number(allocation.amount) || 0), 0);
+  const unapplied = Math.max(0, (Number(payment.amount) || 0) - applied);
+
+  if (allocations.length === 0) {
+    return <span className="text-amber-400/80">Unallocated</span>;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {allocations.map(allocation => (
+        <span
+          key={`${payment.id}-${allocation.invoiceId}`}
+          className="inline-flex px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20"
+          title={`Invoice ${allocation.invoiceNumber}: ${formatCurrency(allocation.amount)}`}
+        >
+          #{allocation.invoiceNumber}
+        </span>
+      ))}
+      {unapplied > 0.005 && (
+        <span
+          className="inline-flex px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20"
+          title="Amount not applied to an open invoice"
+        >
+          +{formatCurrency(unapplied)}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function DeletePaymentConfirmModal({

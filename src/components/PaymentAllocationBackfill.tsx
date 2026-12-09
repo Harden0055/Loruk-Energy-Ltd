@@ -1,51 +1,109 @@
-import { useEffect, useRef } from 'react';
-import { usePayments, useCustomerInvoices } from '../lib/db';
-import { rebuildCustomerInvoiceAllocations } from '../lib/documents';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePayments, useCustomerInvoices, useCustomers } from '../lib/db';
+import { rebuildInvoiceAllocationsFromSnapshot } from '../lib/documents';
 
 /**
- * Allocates existing payments that were recorded before the FIFO allocator was
- * introduced (or whose allocation write failed). For every customer with an
- * unallocated payment we replay their payments oldest-first against their
- * invoices, which also repairs invoice paid/balance/status values.
+ * Keeps every payment settled against the customer's invoices, oldest first.
  *
- * Runs once per customer per session; the rebuild is deterministic and safe to
- * repeat, so new unallocated payments are picked up as soon as they appear.
+ * It intentionally sweeps *all* customers rather than only those with an empty
+ * allocation list:
+ *  - legacy payments recorded before FIFO allocation existed,
+ *  - invoices created moments later by the delivery backfill,
+ *  - edits/deletes that changed a payment amount,
+ *  - invoices whose paid/balance/status drifted.
+ *
+ * The sweep uses the invoice/payment snapshots already loaded by the UI and
+ * re-runs whenever those snapshots change, so it converges even when documents
+ * arrive in a different order on a slow connection.
  */
 export default function PaymentAllocationBackfill() {
-  const { payments, loading: paymentsLoading } = usePayments();
-  const { invoices, loading: invoicesLoading } = useCustomerInvoices();
-  const processedRef = useRef<Set<string>>(new Set());
-  const busyRef = useRef(false);
+  const { payments = [], loading: paymentsLoading } = usePayments();
+  const { invoices = [], loading: invoicesLoading } = useCustomerInvoices();
+  const { customers = [], loading: customersLoading } = useCustomers();
+  const [retryTick, setRetryTick] = useState(0);
+
+  const dataRef = useRef({ invoices, payments, customers });
+  dataRef.current = { invoices, payments, customers };
+
+  // Snapshot signature: only describes *inputs* (not allocations or paid
+  // amounts), so writing allocation results never re-triggers the sweep.
+  const signature = useMemo(() => {
+    const paymentKeys = payments
+      .map(p => `${p.id}:${p.amount}:${p.customerId}`)
+      .sort()
+      .join('|');
+    const invoiceKeys = invoices
+      .map(i => `${i.id}:${i.amount}:${i.customerId}:${i.invoiceDate}`)
+      .sort()
+      .join('|');
+    const customerKeys = customers
+      .map(c => `${c.id}:${c.customerId}`)
+      .sort()
+      .join('|');
+    return `${paymentKeys}##${invoiceKeys}##${customerKeys}`;
+  }, [payments, invoices, customers]);
+
+  const lastSignatureRef = useRef<string | null>(null);
+  const pendingSignatureRef = useRef<string | null>(null);
+  const runningRef = useRef(false);
+  const failureCountRef = useRef(0);
+  const failedSignatureRef = useRef<string | null>(null);
+  const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (paymentsLoading || invoicesLoading || busyRef.current) return;
+    if (paymentsLoading || invoicesLoading || customersLoading) return;
+    if (signature === lastSignatureRef.current) return;
+    if (signature !== failedSignatureRef.current) failureCountRef.current = 0;
 
-    const unallocated = (payments || []).filter(
-      p => p.id && p.customerId && (!p.allocations || p.allocations.length === 0)
-    );
-    if (unallocated.length === 0) return;
+    pendingSignatureRef.current = signature;
+    if (debounceRef.current) window.clearTimeout(debounceRef.current);
 
-    const pending = Array.from(new Set(unallocated.map(p => p.customerId))).filter(
-      id => !processedRef.current.has(id)
-    );
-    if (pending.length === 0) return;
-
-    pending.forEach(id => processedRef.current.add(id));
-    busyRef.current = true;
-
-    (async () => {
-      for (const customerId of pending) {
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      if (runningRef.current) return;
+      runningRef.current = true;
+      (async () => {
         try {
-          await rebuildCustomerInvoiceAllocations(customerId);
+          while (
+            pendingSignatureRef.current &&
+            pendingSignatureRef.current !== lastSignatureRef.current
+          ) {
+            const nextSignature = pendingSignatureRef.current;
+            pendingSignatureRef.current = null;
+            const snapshot = dataRef.current;
+            await rebuildInvoiceAllocationsFromSnapshot(
+              snapshot.invoices,
+              snapshot.payments,
+              snapshot.customers
+            );
+            lastSignatureRef.current = nextSignature;
+            failureCountRef.current = 0;
+          }
         } catch (error) {
-          // Allow a later snapshot to retry this customer instead of skipping it.
-          processedRef.current.delete(customerId);
-          console.warn(`[Allocations] Could not allocate payments for customer ${customerId}`, error);
+          // Retry a few times (transient quota/network), then wait for new data.
+          lastSignatureRef.current = null;
+          failedSignatureRef.current = signature;
+          failureCountRef.current += 1;
+          console.warn('[Allocations] Could not settle payments', error);
+          if (failureCountRef.current <= 3) {
+            window.setTimeout(
+              () => setRetryTick(tick => tick + 1),
+              2000 * failureCountRef.current
+            );
+          }
+        } finally {
+          runningRef.current = false;
         }
+      })();
+    }, 700);
+
+    return () => {
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
       }
-      busyRef.current = false;
-    })();
-  }, [payments, invoices, paymentsLoading, invoicesLoading]);
+    };
+  }, [signature, paymentsLoading, invoicesLoading, customersLoading, retryTick]);
 
   return null;
 }

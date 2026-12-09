@@ -22,7 +22,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Star,
-  Building2
+  Building2,
+  Layers
 } from 'lucide-react';
 import { CustomerInvoice, PaymentAccount } from '../types';
 import { formatInvoiceNumber } from '../lib/documents';
@@ -74,17 +75,31 @@ export default function Invoices({ initialTab }: InvoicesProps) {
   }, [sortedInvoices, search, statusFilter]);
 
   const totals = useMemo(
-    () =>
-      sortedInvoices.reduce(
-        (acc, inv) => {
-          acc.invoiced += inv.amount || 0;
-          acc.paid += inv.paidAmount || 0;
-          acc.outstanding += inv.balance || 0;
-          return acc;
+    () => {
+      const acc = filteredInvoices.reduce(
+        (totals, inv) => {
+          totals.invoiced += inv.amount || 0;
+          totals.paid += inv.paidAmount || 0;
+          totals.outstanding += inv.balance || 0;
+          if (inv.status === 'PAID') totals.paidCount += 1;
+          else if (inv.status === 'PARTIAL') totals.partialCount += 1;
+          else totals.unpaidCount += 1;
+          return totals;
         },
-        { invoiced: 0, paid: 0, outstanding: 0 }
-      ),
-    [sortedInvoices]
+        {
+          invoiced: 0,
+          paid: 0,
+          outstanding: 0,
+          paidCount: 0,
+          partialCount: 0,
+          unpaidCount: 0,
+          coverage: 0
+        }
+      );
+      acc.coverage = acc.invoiced > 0 ? (acc.paid / acc.invoiced) * 100 : 0;
+      return acc;
+    },
+    [filteredInvoices]
   );
 
   const downloadInvoice = async (invoice: CustomerInvoice) => {
@@ -179,25 +194,61 @@ export default function Invoices({ initialTab }: InvoicesProps) {
 
       {tab === 'invoices' ? (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
             <SummaryCard
               label="Total Invoiced"
               value={formatCurrency(totals.invoiced)}
               icon={FileText}
-              tone="text-[#4F46E5]"
+              tone="text-indigo-300"
+              borderClass="border-indigo-500/30"
+              subtitle={`${filteredInvoices.length} invoice${filteredInvoices.length === 1 ? '' : 's'}`}
             />
             <SummaryCard
               label="Total Paid"
               value={formatCurrency(totals.paid)}
               icon={CheckCircle2}
               tone="text-emerald-400"
+              borderClass="border-emerald-500/30"
+              subtitle={`${totals.coverage.toFixed(0)}% collected`}
             />
             <SummaryCard
               label="Outstanding"
               value={formatCurrency(totals.outstanding)}
               icon={AlertTriangle}
               tone="text-amber-400"
+              borderClass="border-amber-500/30"
+              subtitle={`${totals.unpaidCount} unpaid • ${totals.partialCount} partial`}
             />
+            <SummaryCard
+              label="Settled"
+              value={`${totals.paidCount}`}
+              icon={Layers}
+              tone="text-violet-300"
+              borderClass="border-violet-500/30"
+              subtitle={`of ${filteredInvoices.length} fully paid`}
+            />
+          </div>
+
+          <div className="glass-panel rounded-xl border border-theme-border p-4">
+            {filteredInvoices.length > 0 ? (
+              <>
+                <div className="flex justify-between text-[11px] font-bold mb-2">
+                  <span className="text-emerald-400">Paid {totals.coverage.toFixed(0)}%</span>
+                  <span className="text-violet-300">Outstanding {(100 - totals.coverage).toFixed(0)}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-white/[0.06] overflow-hidden flex">
+                  <div className="h-full bg-emerald-500" style={{ width: `${totals.coverage}%` }} />
+                  <div className="h-full bg-violet-500/70" style={{ width: `${100 - totals.coverage}%` }} />
+                </div>
+                <p className="text-[10px] text-theme-text-muted mt-2">
+                  Search and status filters update these totals. Payments settle each customer's oldest invoice first.
+                </p>
+              </>
+            ) : (
+              <p className="text-[11px] text-theme-text-muted text-center py-1">
+                No invoices match this filter.
+              </p>
+            )}
           </div>
 
           <div className="glass-panel rounded-xl border border-theme-border p-4 flex flex-col sm:flex-row gap-3 justify-between sm:items-center">
@@ -472,22 +523,25 @@ function SummaryCard({
   label,
   value,
   icon: Icon,
-  tone
+  tone,
+  subtitle,
+  borderClass
 }: {
   label: string;
   value: string;
   icon: React.ComponentType<{ className?: string }>;
   tone: string;
+  subtitle?: string;
+  borderClass?: string;
 }) {
   return (
-    <div className="glass-panel p-5 rounded-xl border border-theme-border flex items-center gap-4">
-      <div className={`w-11 h-11 rounded-lg bg-white/5 flex items-center justify-center ${tone}`}>
-        <Icon className="w-5 h-5" />
+    <div className={`glass-panel p-4 rounded-xl border ${borderClass || 'border-theme-border'}`}>
+      <div className="flex justify-between items-start">
+        <span className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">{label}</span>
+        <Icon className={`w-4 h-4 ${tone}`} />
       </div>
-      <div>
-        <span className="text-xs text-theme-text-muted block font-medium">{label}</span>
-        <span className={`text-xl font-bold font-mono ${tone}`}>{value}</span>
-      </div>
+      <div className={`mt-2 text-xl sm:text-2xl font-black font-mono truncate ${tone}`}>{value}</div>
+      <p className="text-[10px] text-theme-text-muted mt-0.5">{subtitle || '\u00A0'}</p>
     </div>
   );
 }
