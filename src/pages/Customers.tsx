@@ -67,6 +67,8 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
   const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
   // Index of the day currently hovered on the combined rate chart (for the full-date readout)
   const [hoveredRateIdx, setHoveredRateIdx] = useState<number | null>(null);
+  // Graph above the table is collapsed by default; the button expands it.
+  const [showRateChart, setShowRateChart] = useState(false);
   const rangeStart = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : null;
   const rangeEnd = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : null;
 
@@ -768,9 +770,21 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
                 </span>
               )}
             </div>
+            <button
+              type="button"
+              onClick={() => setShowRateChart(v => !v)}
+              aria-expanded={showRateChart}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-white/[0.04] hover:bg-white/[0.08] border border-theme-border text-theme-text transition-colors cursor-pointer"
+              title={showRateChart ? 'Collapse graph' : 'Expand graph'}
+            >
+              {showRateChart ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {showRateChart ? 'Hide graph' : 'Show graph'}
+            </button>
           </div>
         </div>
 
+        {showRateChart && (
+          <>
         <div className="h-80 w-full relative overflow-hidden">
           {combinedRateData.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-theme-text-muted bg-white/[0.02] rounded-xl border border-dashed border-theme-border">
@@ -835,6 +849,13 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
             ? combinedHistogramData[hoveredRateIdx].fullDate
             : ''}
         </div>
+          </>
+        )}
+        {!showRateChart && (
+          <p className="text-[11px] text-theme-text-muted py-3 text-center border border-dashed border-theme-border rounded-xl">
+            Graph collapsed — expand to view the daily AGO / PMS fuel rate trend.
+          </p>
+        )}
       </div>
 
       <div className="glass-panel border border-theme-border rounded-lg overflow-hidden shadow-sm transition-colors">

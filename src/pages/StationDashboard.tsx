@@ -1,10 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
-import { useDeliveries, useFleetExpenses, useCustomerStations, useCustomers } from '../lib/db';
+import {
+  useDeliveries,
+  useFleetExpenses,
+  useCustomerStations,
+  useCustomers,
+  usePayments,
+  useCustomerInvoices
+} from '../lib/db';
 import { useStations } from '../lib/operationsDb';
-import { CustomerStation, Delivery, StationInfo } from '../types';
+import { CustomerStation, Delivery, CustomerInvoice, Payment, StationInfo } from '../types';
 import { formatCurrency, formatLitres } from '../lib/utils';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
+import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -20,7 +28,8 @@ import {
   Download,
   Search,
   Percent,
-  Gauge
+  Gauge,
+  Scale
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -79,6 +88,25 @@ interface FleetRow {
   amount: number;
 }
 
+interface PaymentRow {
+  id: string;
+  date: number;
+  amount: number;
+  stationName: string;
+  invoiceNumbers: string;
+}
+
+interface StatementRow {
+  id: string;
+  date: number;
+  stationName: string;
+  details: string;
+  quantity: number;
+  debit: number;
+  credit: number;
+  balance: number;
+}
+
 interface StationSummaryRow {
   key: string;
   stationName: string;
@@ -88,7 +116,10 @@ interface StationSummaryRow {
   fleetWhiteOilLitres: number;
   fleetOtherLitres: number;
   fleetAmount: number;
+  payments: number;
+  closingBalance: number;
   profitPayable: number;
+  synthetic?: boolean;
 }
 
 interface StationOption {
@@ -146,61 +177,14 @@ const splitLabel = (superLitres?: number, dieselLitres?: number) =>
 const hasSplitHalves = (superLitres?: number, dieselLitres?: number) =>
   (Number(superLitres) || 0) > 0 || (Number(dieselLitres) || 0) > 0;
 
-/** White oils are the machine fuels (diesel, premium/super, PMS/AGO, kerosene). */
-const isWhiteOilProduct = (product?: string) => {
-  const value = (product || '').toLowerCase();
-  return ['diesel', 'premium', 'super', 'petrol', 'pms', 'ago', 'kerosene'].some(token =>
-    value.includes(token)
-  );
-};
+/** Product labels never expose storage words such as "Split". */
+const productLabel = (product?: string) =>
+  (product || '—')
+    .replace(/\s*\bsplit\b\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || '—';
 
-/**
- * Product badge styling. Diesel is green, premium/super is violet, and every
- * other product gets a stable colour of its own.
- */
-const PRODUCT_BADGE_STYLES: Record<string, string> = {
-  diesel: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
-  premium: 'bg-violet-500/10 text-violet-300 border-violet-500/25',
-  'super (premium)': 'bg-violet-500/10 text-violet-300 border-violet-500/25',
-  super: 'bg-violet-500/10 text-violet-300 border-violet-500/25',
-  'super/diesel': 'bg-teal-500/10 text-teal-300 border-teal-500/25',
-  lubricants: 'bg-amber-500/10 text-amber-300 border-amber-500/25',
-  lpg: 'bg-sky-500/10 text-sky-300 border-sky-500/25',
-  'engine oil': 'bg-orange-500/10 text-orange-300 border-orange-500/25',
-  'brake fluid': 'bg-rose-500/10 text-rose-300 border-rose-500/25',
-  greasing: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/25',
-  kerosene: 'bg-yellow-500/10 text-yellow-300 border-yellow-500/25'
-};
-
-const PRODUCT_FALLBACK_STYLES = [
-  'bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/25',
-  'bg-blue-500/10 text-blue-300 border-blue-500/25',
-  'bg-lime-500/10 text-lime-300 border-lime-500/25',
-  'bg-pink-500/10 text-pink-300 border-pink-500/25',
-  'bg-indigo-500/10 text-indigo-300 border-indigo-500/25',
-  'bg-red-500/10 text-red-300 border-red-500/25',
-  'bg-teal-500/10 text-teal-300 border-teal-500/25'
-];
-
-const productBadgeClass = (product?: string) => {
-  const key = (product || '').trim().toLowerCase();
-  if (!key || key === '—') return 'bg-white/[0.05] text-theme-text-muted border-theme-border';
-
-  const direct = PRODUCT_BADGE_STYLES[key];
-  if (direct) return direct;
-  if (key.includes('diesel')) return PRODUCT_BADGE_STYLES.diesel;
-  if (key.includes('premium') || key.includes('super')) return PRODUCT_BADGE_STYLES.premium;
-  if (key.includes('lubric')) return PRODUCT_BADGE_STYLES.lubricants;
-  if (key.includes('engine')) return PRODUCT_BADGE_STYLES['engine oil'];
-  if (key.includes('brake')) return PRODUCT_BADGE_STYLES['brake fluid'];
-  if (key.includes('greas')) return PRODUCT_BADGE_STYLES.greasing;
-  if (key.includes('lpg')) return PRODUCT_BADGE_STYLES.lpg;
-  if (key.includes('kerosene')) return PRODUCT_BADGE_STYLES.kerosene;
-
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
-  return PRODUCT_FALLBACK_STYLES[hash % PRODUCT_FALLBACK_STYLES.length];
-};
+const dateLabel = (ts?: number) => (ts ? format(new Date(ts), 'dd-MMM-yyyy') : '—');
 
 const filterInputClass =
   'px-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500';
@@ -216,8 +200,11 @@ export default function StationDashboard({
   const { customers = [] } = useCustomers();
   const { deliveries = [], loading: deliveriesLoading } = useDeliveries();
   const { expenses: fleetExpenses = [] } = useFleetExpenses();
+  const { payments = [] } = usePayments();
+  const { invoices = [] } = useCustomerInvoices();
 
-  const [ledgerView, setLedgerView] = useState<'deliveries' | 'fleet'>('deliveries');
+  const [ledgerView, setLedgerView] = useState<'deliveries' | 'statement' | 'payments' | 'fleet'>('deliveries');
+  const [showTrend, setShowTrend] = useState(false);
   const [search, setSearch] = useState('');
   const [productFilter, setProductFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -490,7 +477,7 @@ export default function StationDashboard({
         id,
         date,
         stationName: view?.name || (isCombined ? 'Unassigned' : station.name),
-        product: product || '—',
+        product: productLabel(product),
         litres,
         marginPerLitre: rate,
         margin: litres * rate,
@@ -554,7 +541,7 @@ export default function StationDashboard({
         date: f.date,
         stationName: matchView(f.station)?.name || f.station || '—',
         truck: f.carRegistration || '—',
-        product: (f.product || '—').toString(),
+        product: productLabel(f.product),
         quantity: f.litres || 0,
         amount: f.amount || 0
       }))
@@ -597,17 +584,246 @@ export default function StationDashboard({
     });
   }, [allFleetRows, search, productFilter, dateFrom, dateTo]);
 
+  const periodStart = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : 0;
+
+  // The account figures (totals, closing balance, report) follow the date
+  // range only. Search and product filters narrow the ledgers, not the money.
+  const periodDeliveries = useMemo(() => allDeliveryRows.filter(r => inRange(r.date)), [allDeliveryRows, dateFrom, dateTo]);
+  const periodFleet = useMemo(() => allFleetRows.filter(f => inRange(f.date)), [allFleetRows, dateFrom, dateTo]);
+
+  const customerAliases = useMemo(() => {
+    const aliases = new Set<string>();
+    if (customer?.id) aliases.add(customer.id);
+    if (customer?.customerId) aliases.add(customer.customerId);
+    if (station?.customerId) aliases.add(station.customerId);
+    if (combinedCustomerId) aliases.add(combinedCustomerId);
+    return aliases;
+  }, [customer, station, combinedCustomerId]);
+
+  const deliveryById = useMemo(() => {
+    const map = new Map<string, Delivery>();
+    deliveries.forEach(d => map.set(d.id, d));
+    return map;
+  }, [deliveries]);
+
+  const invoiceById = useMemo(() => {
+    const map = new Map<string, CustomerInvoice>();
+    invoices.forEach(inv => {
+      if (inv.id) map.set(inv.id, inv);
+    });
+    return map;
+  }, [invoices]);
+
+  const customerInvoices = useMemo(
+    () => invoices.filter(inv => customerAliases.has(inv.customerId)),
+    [invoices, customerAliases]
+  );
+
+  const isSingleStationScope = scopeStations.length <= 1;
+
+  const stationNameByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    scopeStations.forEach(v => map.set(stationKey(v.name), v.name));
+    return map;
+  }, [scopeStations]);
+
+  /** Which station an invoice belongs to (invoice station, else its delivery). */
+  const invoiceStationKey = (inv?: CustomerInvoice): string => {
+    if (!inv) return '';
+    if (inv.stationId) {
+      const match = scopeStations.find(v => v.id === inv.stationId);
+      if (match) return stationKey(match.name);
+    }
+    if (inv.stationName) {
+      const match = scopeStations.find(v => stationNameMatches(inv.stationName, v.name));
+      return stationKey(match?.name || inv.stationName);
+    }
+    const delivery = inv.deliveryId ? deliveryById.get(inv.deliveryId) : undefined;
+    if (delivery) {
+      if (delivery.stationId) {
+        const match = scopeStations.find(v => v.id === delivery.stationId);
+        if (match) return stationKey(match.name);
+      }
+      if (delivery.stationName) {
+        const match = scopeStations.find(v => stationNameMatches(delivery.stationName, v.name));
+        return stationKey(match?.name || delivery.stationName);
+      }
+    }
+    if (isSingleStationScope && station) return stationKey(station.name);
+    return '';
+  };
+
+  // Invoices that belong to this station's slice of the customer account.
+  const scopeInvoices = useMemo(() => {
+    if (!station) return [];
+    if (isCombined || isSingleStationScope) return customerInvoices;
+    return customerInvoices.filter(inv => {
+      if (inv.stationId && station.id && inv.stationId === station.id) return true;
+      if (inv.stationName && stationNameMatches(inv.stationName, station.name)) return true;
+      const delivery = inv.deliveryId ? deliveryById.get(inv.deliveryId) : undefined;
+      if (!delivery) return false;
+      if (delivery.stationId && station.id && delivery.stationId === station.id) return true;
+      if (stationNameMatches(delivery.stationName, station.name)) return true;
+      if (delivery.stationEntries?.length === 1) {
+        return stationNameMatches(delivery.stationEntries[0].stationName, station.name);
+      }
+      return false;
+    });
+  }, [customerInvoices, station, isCombined, isSingleStationScope, deliveryById]);
+
+  // Payments are customer-level. FIFO allocations tell us how much of each
+  // payment settled this station's invoices for a multi-station customer.
+  const allPaymentRows: PaymentRow[] = useMemo(() => {
+    if (!station) return [];
+    const scopeInvoiceIds = new Set(scopeInvoices.map(inv => inv.id).filter(Boolean) as string[]);
+    return payments
+      .filter(p => customerAliases.has(p.customerId))
+      .map(p => {
+        const fullAmount = p.amount || 0;
+        const allocations = p.allocations || [];
+        let amount = fullAmount;
+        let stationName = isCombined ? 'Customer account' : station.name;
+        let invoiceNumbers = allocations.map(a => a.invoiceNumber).join(', ');
+
+        if (!isCombined && !isSingleStationScope) {
+          const parts = allocations.filter(a => scopeInvoiceIds.has(a.invoiceId));
+          amount = parts.reduce((sum, a) => sum + (a.amount || 0), 0);
+          invoiceNumbers = parts.map(a => a.invoiceNumber).join(', ');
+        } else if (isCombined && allocations.length > 0) {
+          const names = new Set<string>();
+          allocations.forEach(a => {
+            const key = invoiceStationKey(invoiceById.get(a.invoiceId));
+            names.add(stationNameByKey.get(key) || 'Unassigned');
+          });
+          stationName = names.size > 0 ? Array.from(names).join(' • ') : 'Customer account';
+        }
+
+        return {
+          id: p.id,
+          date: p.date,
+          amount,
+          stationName,
+          invoiceNumbers
+        };
+      })
+      .filter(p => p.amount > 0.005)
+      .sort((a, b) => b.date - a.date);
+  }, [payments, station, customerAliases, scopeInvoices, isCombined, isSingleStationScope, invoiceById, stationNameByKey]);
+
+  const periodPayments = useMemo(
+    () => allPaymentRows.filter(p => inRange(p.date)),
+    [allPaymentRows, dateFrom, dateTo]
+  );
+
+  const periodPaymentRecords = useMemo(
+    () => payments.filter(p => customerAliases.has(p.customerId) && inRange(p.date)),
+    [payments, customerAliases, dateFrom, dateTo]
+  );
+
+  const filteredPayments = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return allPaymentRows.filter(p => {
+      if (!inRange(p.date)) return false;
+      if (!term) return true;
+      return (
+        (p.invoiceNumbers || '').toLowerCase().includes(term) ||
+        (p.stationName || '').toLowerCase().includes(term) ||
+        dateLabel(p.date).toLowerCase().includes(term)
+      );
+    });
+  }, [allPaymentRows, search, dateFrom, dateTo]);
+
+  const paymentsTotal = periodPayments.reduce((sum, p) => sum + p.amount, 0);
+
+  const customerOpening = customer?.openingBalance
+    ? customer.openingBalanceType === 'advance'
+      ? -customer.openingBalance
+      : customer.openingBalance
+    : 0;
+
+  // Opening balance for the period: customer opening for the whole account,
+  // or the station's own running balance for a multi-station customer.
+  const statementOpening = useMemo(() => {
+    const opening = isCombined || isSingleStationScope ? customerOpening : 0;
+    const beforeStart = (ts?: number) => (ts || 0) < periodStart;
+    const deliveriesBefore = allDeliveryRows
+      .filter(r => beforeStart(r.date))
+      .reduce((sum, r) => sum + r.amount, 0);
+    const paymentsBefore = allPaymentRows
+      .filter(p => beforeStart(p.date))
+      .reduce((sum, p) => sum + p.amount, 0);
+    return opening + deliveriesBefore - paymentsBefore;
+  }, [isCombined, isSingleStationScope, customerOpening, periodStart, allDeliveryRows, allPaymentRows]);
+
+  const statementRows = useMemo<StatementRow[]>(() => {
+    if (!station) return [];
+    const events = [
+      ...periodDeliveries.map(r => ({
+        id: `delivery-${r.id}`,
+        date: r.date,
+        stationName: r.stationName,
+        details: r.product,
+        quantity: r.litres,
+        debit: r.amount,
+        credit: 0,
+        sortOrder: 0
+      })),
+      ...periodPayments.map(p => ({
+        id: `payment-${p.id}`,
+        date: p.date,
+        stationName: p.stationName,
+        details: p.invoiceNumbers ? `Payment · Inv ${p.invoiceNumbers}` : 'Payment received',
+        quantity: 0,
+        debit: 0,
+        credit: p.amount,
+        sortOrder: 1
+      }))
+    ].sort((a, b) => a.date - b.date || a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
+
+    let balance = statementOpening;
+    const running: StatementRow[] = events.map(event => {
+      balance += event.debit - event.credit;
+      return {
+        id: event.id,
+        date: event.date,
+        stationName: event.stationName,
+        details: event.details,
+        quantity: event.quantity,
+        debit: event.debit,
+        credit: event.credit,
+        balance
+      };
+    });
+
+    if (Math.abs(statementOpening) > 0.005) {
+      running.unshift({
+        id: 'opening',
+        date: 0,
+        stationName: isCombined ? 'All stations' : station.name,
+        details: 'Opening balance',
+        quantity: 0,
+        debit: 0,
+        credit: 0,
+        balance: statementOpening
+      });
+    }
+    return running;
+  }, [station, periodDeliveries, periodPayments, statementOpening, isCombined]);
+
+  const closingBalance =
+    statementRows.length > 0 ? statementRows[statementRows.length - 1].balance : statementOpening;
+
   // ---- Per-station summary for combined customer reports.
   const stationSummaries = useMemo<StationSummaryRow[]>(() => {
     if (!isCombined) return [];
 
     const map = new Map<string, StationSummaryRow>();
-    const ensure = (name: string) => {
-      const key = stationKey(name) || name || 'unassigned';
-      let row = map.get(key);
+    const ensure = (key: string, name: string) => {
+      const safeKey = key || stationKey(name) || name || 'unassigned';
+      let row = map.get(safeKey);
       if (!row) {
         row = {
-          key,
+          key: safeKey,
           stationName: name || 'Unassigned',
           deliveriesQty: 0,
           deliveriesValue: 0,
@@ -615,25 +831,27 @@ export default function StationDashboard({
           fleetWhiteOilLitres: 0,
           fleetOtherLitres: 0,
           fleetAmount: 0,
+          payments: 0,
+          closingBalance: 0,
           profitPayable: 0
         };
-        map.set(key, row);
+        map.set(safeKey, row);
       }
       return row;
     };
 
     // Seed every station of the customer so stations with no activity still appear.
-    scopeStations.forEach(view => ensure(view.name));
+    scopeStations.forEach(view => ensure(stationKey(view.name), view.name));
 
-    filteredDeliveries.forEach(r => {
-      const row = ensure(r.stationName);
+    periodDeliveries.forEach(r => {
+      const row = ensure(stationKey(r.stationName), r.stationName);
       row.deliveriesQty += r.litres;
       row.deliveriesValue += r.amount;
       row.deliveriesProfit += r.margin;
     });
 
-    filteredFleet.forEach(f => {
-      const row = ensure(f.stationName);
+    periodFleet.forEach(f => {
+      const row = ensure(stationKey(f.stationName), f.stationName);
       if (isWhiteOilProduct(f.product)) {
         row.fleetWhiteOilLitres += f.quantity;
       } else {
@@ -642,10 +860,75 @@ export default function StationDashboard({
       row.fleetAmount += f.amount;
     });
 
-    return Array.from(map.values())
-      .map(row => ({ ...row, profitPayable: row.deliveriesProfit - row.fleetAmount }))
-      .sort((a, b) => a.stationName.localeCompare(b.stationName));
-  }, [isCombined, scopeStations, filteredDeliveries, filteredFleet]);
+    // Split customer payments back to the station invoices they settled.
+    periodPaymentRecords.forEach(p => {
+      (p.allocations || []).forEach(allocation => {
+        const inv = invoiceById.get(allocation.invoiceId);
+        const key = invoiceStationKey(inv) || 'unassigned';
+        const name = stationNameByKey.get(key) || inv?.stationName || 'Unassigned';
+        const row = ensure(key, name);
+        row.payments += allocation.amount || 0;
+      });
+    });
+
+    const rows = Array.from(map.values()).map(row => ({
+      ...row,
+      closingBalance: row.deliveriesValue - row.payments,
+      profitPayable: row.deliveriesProfit - row.fleetAmount
+    }));
+
+    const allocated = rows.reduce((sum, row) => sum + row.payments, 0);
+    const unallocated = paymentsTotal - allocated;
+
+    if (Math.abs(statementOpening) > 0.005) {
+      rows.push({
+        key: 'opening',
+        stationName: 'Opening balance',
+        deliveriesQty: 0,
+        deliveriesValue: 0,
+        deliveriesProfit: 0,
+        fleetWhiteOilLitres: 0,
+        fleetOtherLitres: 0,
+        fleetAmount: 0,
+        payments: 0,
+        closingBalance: statementOpening,
+        profitPayable: 0,
+        synthetic: true
+      });
+    }
+
+    if (Math.abs(unallocated) > 0.005) {
+      rows.push({
+        key: 'unallocated',
+        stationName: 'Unallocated payments',
+        deliveriesQty: 0,
+        deliveriesValue: 0,
+        deliveriesProfit: 0,
+        fleetWhiteOilLitres: 0,
+        fleetOtherLitres: 0,
+        fleetAmount: 0,
+        payments: unallocated,
+        closingBalance: -unallocated,
+        profitPayable: 0,
+        synthetic: true
+      });
+    }
+
+    return rows.sort((a, b) => {
+      if (!!a.synthetic !== !!b.synthetic) return a.synthetic ? 1 : -1;
+      return a.stationName.localeCompare(b.stationName);
+    });
+  }, [
+    isCombined,
+    scopeStations,
+    periodDeliveries,
+    periodFleet,
+    periodPaymentRecords,
+    invoiceById,
+    stationNameByKey,
+    paymentsTotal,
+    statementOpening
+  ]);
 
   const stationSummaryTotals = useMemo(
     () =>
@@ -657,6 +940,8 @@ export default function StationDashboard({
           fleetWhiteOilLitres: sum.fleetWhiteOilLitres + row.fleetWhiteOilLitres,
           fleetOtherLitres: sum.fleetOtherLitres + row.fleetOtherLitres,
           fleetAmount: sum.fleetAmount + row.fleetAmount,
+          payments: sum.payments + row.payments,
+          closingBalance: sum.closingBalance + row.closingBalance,
           profitPayable: sum.profitPayable + row.profitPayable
         }),
         {
@@ -666,6 +951,8 @@ export default function StationDashboard({
           fleetWhiteOilLitres: 0,
           fleetOtherLitres: 0,
           fleetAmount: 0,
+          payments: 0,
+          closingBalance: 0,
           profitPayable: 0
         }
       ),
@@ -674,37 +961,40 @@ export default function StationDashboard({
 
   const productOptions = useMemo(() => {
     const set = new Set<string>();
-    (ledgerView === 'deliveries' ? allDeliveryRows : allFleetRows).forEach(r => {
+    (ledgerView === 'fleet' ? allFleetRows : allDeliveryRows).forEach(r => {
       if (r.product) set.add(r.product);
     });
     return Array.from(set).sort();
   }, [ledgerView, allDeliveryRows, allFleetRows]);
 
   const totals = useMemo(() => {
-    const totalLitres = filteredDeliveries.reduce((s, r) => s + r.litres, 0);
-    const totalAmount = filteredDeliveries.reduce((s, r) => s + r.amount, 0);
-    const totalMargin = filteredDeliveries.reduce((s, r) => s + r.margin, 0);
-    const fleetTotal = filteredFleet.reduce((s, f) => s + f.amount, 0);
-    const fleetLitres = filteredFleet.reduce((s, f) => s + f.quantity, 0);
+    const totalLitres = periodDeliveries.reduce((s, r) => s + r.litres, 0);
+    const totalAmount = periodDeliveries.reduce((s, r) => s + r.amount, 0);
+    const totalMargin = periodDeliveries.reduce((s, r) => s + r.margin, 0);
+    const fleetTotal = periodFleet.reduce((s, f) => s + f.amount, 0);
+    const fleetLitres = periodFleet.reduce((s, f) => s + f.quantity, 0);
     return {
       totalLitres,
       totalAmount,
       totalMargin,
-      count: filteredDeliveries.length,
+      count: periodDeliveries.length,
       fleetTotal,
       fleetLitres,
-      fleetCount: filteredFleet.length,
+      fleetCount: periodFleet.length,
       netPosition: totalMargin - fleetTotal,
-      effectiveMargin: totalLitres > 0 ? totalMargin / totalLitres : marginPerLitre
+      effectiveMargin: totalLitres > 0 ? totalMargin / totalLitres : marginPerLitre,
+      closingBalance,
+      paymentsTotal,
+      profitPayable: totalMargin - fleetTotal
     };
-  }, [filteredDeliveries, filteredFleet, marginPerLitre]);
+  }, [periodDeliveries, periodFleet, marginPerLitre, closingBalance, paymentsTotal]);
 
   const chartData = useMemo(() => {
     const byDay = new Map<string, { label: string; quantity: number; amount: number; ts: number }>();
     const source =
-      ledgerView === 'deliveries'
-        ? filteredDeliveries.map(r => ({ date: r.date, quantity: r.litres, amount: r.amount }))
-        : filteredFleet.map(r => ({ date: r.date, quantity: r.quantity, amount: r.amount }));
+      ledgerView === 'fleet'
+        ? filteredFleet.map(r => ({ date: r.date, quantity: r.quantity, amount: r.amount }))
+        : filteredDeliveries.map(r => ({ date: r.date, quantity: r.litres, amount: r.amount }));
 
     for (const r of source) {
       if (!r.date) continue;
@@ -724,46 +1014,85 @@ export default function StationDashboard({
   const isFleet = ledgerView === 'fleet';
 
   const openExportDialog = () => {
-    const stationLabel = (station?.name || 'station').replace(/\s+/g, '-');
-    if (isFleet) {
-      const headers = [
-        'Date & Time',
+    const stationLabel = (isCombined
+      ? `all-${customer?.name || 'stations'}`
+      : station?.name || 'station'
+    )
+      .replace(/\s+/g, '-')
+      .toLowerCase();
+
+    let headers: string[] = [];
+    let rows: any[][] = [];
+    let filename = `${stationLabel}-statement`;
+
+    if (ledgerView === 'payments') {
+      headers = ['Date', ...(isCombined ? ['Station'] : []), 'Invoice(s)', 'Amount (KES)'];
+      rows = filteredPayments.map(p => [
+        dateLabel(p.date),
+        ...(isCombined ? [p.stationName] : []),
+        p.invoiceNumbers || '—',
+        p.amount.toFixed(2)
+      ]);
+      filename = `${stationLabel}-payments`;
+    } else if (ledgerView === 'statement') {
+      headers = [
+        'Date',
+        ...(isCombined ? ['Station'] : []),
+        'Details',
+        'Quantity (Litres)',
+        'Debit (KES)',
+        'Credit (KES)',
+        'Balance (KES)'
+      ];
+      rows = statementRows.map(r => [
+        r.date ? dateLabel(r.date) : 'Opening',
+        ...(isCombined ? [r.stationName] : []),
+        r.details,
+        r.quantity > 0 ? r.quantity.toFixed(2) : '',
+        r.debit > 0 ? r.debit.toFixed(2) : '',
+        r.credit > 0 ? r.credit.toFixed(2) : '',
+        r.balance.toFixed(2)
+      ]);
+      filename = `${stationLabel}-statement`;
+    } else if (ledgerView === 'fleet') {
+      headers = [
+        'Date',
         ...(isCombined ? ['Station'] : []),
         'Truck / Vehicle',
         'Product',
         'Quantity (Litres)',
         'Amount (KES)'
       ];
-      const rows = filteredFleet.map(f => [
-        format(f.date, 'yyyy-MM-dd HH:mm'),
+      rows = filteredFleet.map(f => [
+        dateLabel(f.date),
         ...(isCombined ? [f.stationName] : []),
         f.truck,
         f.product,
         f.quantity.toFixed(2),
         f.amount.toFixed(2)
       ]);
-      setExportData({ headers, rows, filename: `${stationLabel}-fleet-fuelling` });
+      filename = `${stationLabel}-fleet-fuelling`;
     } else {
-      const headers = [
-        'Date & Time',
+      headers = [
+        'Date',
         ...(isCombined ? ['Station'] : []),
         'Product',
         'Quantity (Litres)',
-        'Margin (KES/L)',
         'Profit (KES)',
         'Amount (KES)'
       ];
-      const rows = filteredDeliveries.map(r => [
-        format(r.date, 'yyyy-MM-dd HH:mm'),
+      rows = filteredDeliveries.map(r => [
+        dateLabel(r.date),
         ...(isCombined ? [r.stationName] : []),
         r.product,
         r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
-        r.marginPerLitre.toFixed(2),
         r.margin.toFixed(2),
         r.amount.toFixed(2)
       ]);
-      setExportData({ headers, rows, filename: `${stationLabel}-deliveries` });
+      filename = `${stationLabel}-deliveries`;
     }
+
+    setExportData({ headers, rows, filename });
     setExportDialogOpen(true);
   };
 
@@ -804,31 +1133,50 @@ export default function StationDashboard({
       link.click();
       URL.revokeObjectURL(url);
     } else if (exportFormat === 'pdf') {
-      const stationLabel = station?.name || 'Station';
+      const stationLabel = isCombined
+        ? `All ${customer?.name || 'Stations'}`
+        : station?.name || 'Station';
       const customerName = customer?.name || 'Customer';
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
-      const deliveryProfit = filteredDeliveries.reduce((s, r) => s + r.margin, 0);
-      const deliveryAmount = filteredDeliveries.reduce((s, r) => s + r.amount, 0);
-      const deliveryQty = filteredDeliveries.reduce((s, r) => s + r.litres, 0);
-      const fleetSpend = filteredFleet.reduce((s, f) => s + f.amount, 0);
-      const fleetQty = filteredFleet.reduce((s, f) => s + f.quantity, 0);
+      const deliveryProfit = totals.totalMargin;
+      const deliveryAmount = totals.totalAmount;
+      const deliveryQty = totals.totalLitres;
+      const fleetSpend = totals.fleetTotal;
+      const fleetQty = totals.fleetLitres;
+      const profitPayable = deliveryProfit - fleetSpend;
+      const payments = paymentsTotal;
+      const closing = closingBalance;
+      const showStationColumn = isCombined;
 
-      // Page 1 is a graphical overview placed below the header boxes. The
-      // detailed delivery and fleet ledgers follow on the next pages.
+      const fmtMoney = (value: number) =>
+        `KES ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const fmtQty = (value: number) =>
+        `${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`;
+      const fmtNum = (value: number) =>
+        value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      const whiteOilLitres = periodFleet
+        .filter(f => isWhiteOilProduct(f.product))
+        .reduce((sum, f) => sum + f.quantity, 0);
+      const otherLitres = Math.max(0, fleetQty - whiteOilLitres);
+
       const currentY = await setupPdfHeader({
         doc,
-        title: 'DELIVERIES & FLEET FUELLING',
+        title: isCombined ? 'ALL STATIONS STATEMENT' : 'STATION STATEMENT',
         leftBoxLines: [
           'Loruk Energy Limited',
           isCombined ? `Scope: All ${scopeStations.length} stations` : `Station: ${stationLabel}`,
           `Customer: ${customerName}`,
-          ...(dateFrom || dateTo
-            ? [`Period: ${dateFrom || 'start'} to ${dateTo || 'today'}`]
-            : []),
+          dateFrom || dateTo
+            ? `Period: ${dateFrom || 'start'} to ${dateTo || 'today'}`
+            : 'Period: All records',
           'P.O BOX 342'
-        ],
-        rightBoxLines: []
+        ].filter(Boolean),
+        rightBoxLines: [
+          { label: 'Payments :', value: fmtMoney(payments) },
+          { label: 'Closing Balance :', value: fmtMoney(closing) }
+        ]
       });
 
       const headStyles = {
@@ -842,16 +1190,8 @@ export default function StationDashboard({
         textColor: [0, 0, 0] as [number, number, number],
         lineWidth: 0.1,
         lineColor: [200, 200, 200] as [number, number, number],
-        fontSize: 6.8,
+        fontSize: 6.5,
         cellPadding: 1.2
-      };
-      const footStyles = {
-        fillColor: [245, 245, 245] as [number, number, number],
-        textColor: [0, 0, 0] as [number, number, number],
-        fontStyle: 'bold' as const,
-        lineWidth: 0.1,
-        lineColor: [200, 200, 200] as [number, number, number],
-        fontSize: 6.8
       };
       const tableMargin = { left: 14, right: 14 };
       const sectionTitle = (label: string, y: number) => {
@@ -860,171 +1200,154 @@ export default function StationDashboard({
         doc.setFontSize(9);
         doc.text(label.toUpperCase(), 14, y);
         doc.setFont('helvetica', 'normal');
-        return y + 3;
+        return y + 4;
       };
 
-      let cursor = currentY + 8;
+      // ---- Page 1: calm summary panels (no chart).
+      const panelGap = 4;
+      const panelWidth = (210 - 14 * 2 - panelGap) / 2;
+      const panelHeight = 38;
+      const panelTop = currentY + 12;
+      const panelXs = [14, 14 + panelWidth + panelGap];
+      const panelYs = [panelTop, panelTop + panelHeight + panelGap];
 
-      // ---- Page 1: deliveries and fleet fuelling totals.
-      const whiteOilFleetLitres = filteredFleet
-        .filter(f => isWhiteOilProduct(f.product))
-        .reduce((sum, f) => sum + f.quantity, 0);
-      const otherFleetLitres = Math.max(0, fleetQty - whiteOilFleetLitres);
-      const profitPayable = deliveryProfit - fleetSpend;
+      const drawPanelShell = (
+        x: number,
+        y: number,
+        title: string,
+        accent: [number, number, number],
+        fill: [number, number, number]
+      ) => {
+        doc.setFillColor(...fill);
+        doc.setDrawColor(224, 224, 228);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(x, y, panelWidth, panelHeight, 2, 2, 'FD');
 
-      const fmtMoney = (value: number) =>
-        `KES ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      const fmtQty = (value: number) =>
-        `${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`;
-      const fmtNum = (value: number) =>
-        value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        doc.setFillColor(...accent);
+        doc.roundedRect(x, y, panelWidth, 9, 2, 2, 'F');
+        doc.setFillColor(...fill);
+        doc.rect(x, y + 6, panelWidth, 3, 'F');
 
-      if (filteredDeliveries.length > 0 || filteredFleet.length > 0) {
-        const summaryTitleY = currentY + 12;
-        doc.setTextColor(0, 0, 0);
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(11);
-        doc.text('Deliveries and Fleet Fuelling', 14, summaryTitleY);
+        doc.setFontSize(8);
+        doc.setTextColor(255, 255, 255);
+        doc.text(title.toUpperCase(), x + 4, y + 6);
+      };
+
+      const drawRow = (x: number, y: number, rowY: number, label: string, value: string) => {
         doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7);
-        doc.setTextColor(90, 90, 90);
-        doc.text('Totals for the current report filters.', 14, summaryTitleY + 4);
-
-        const panelTop = summaryTitleY + 12;
-        const panelHeight = 56;
-        const panelWidth = 58;
-        const panelGap = 3;
-        const panelXs = [14, 14 + panelWidth + panelGap, 14 + 2 * (panelWidth + panelGap)];
-
-        const drawPanelShell = (
-          x: number,
-          title: string,
-          accent: [number, number, number],
-          fill: [number, number, number]
-        ) => {
-          doc.setFillColor(...fill);
-          doc.setDrawColor(224, 224, 228);
-          doc.setLineWidth(0.3);
-          doc.roundedRect(x, panelTop, panelWidth, panelHeight, 2, 2, 'FD');
-
-          doc.setFillColor(...accent);
-          doc.roundedRect(x, panelTop, panelWidth, 9, 2, 2, 'F');
-          doc.setFillColor(...fill);
-          doc.rect(x, panelTop + 6, panelWidth, 3, 'F');
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(8);
-          doc.setTextColor(255, 255, 255);
-          doc.text(title.toUpperCase(), x + 4, panelTop + 6);
-        };
-
-        const drawRow = (x: number, y: number, label: string, value: string, highlight = false) => {
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(6.3);
-          doc.setTextColor(90, 90, 95);
-          doc.text(label, x + 4, y);
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7.5);
-          if (highlight) {
-            doc.setTextColor(180, 83, 9);
-          } else {
-            doc.setTextColor(30, 35, 40);
-          }
-          doc.text(value, x + panelWidth - 4, y, { align: 'right' });
-        };
-
-        // Deliveries totals.
-        drawPanelShell(panelXs[0], 'Deliveries', [16, 122, 87], [240, 253, 247]);
-        drawRow(panelXs[0], panelTop + 20, 'Total quantity delivered', fmtQty(deliveryQty));
-        drawRow(panelXs[0], panelTop + 32, 'Total value', fmtMoney(deliveryAmount));
-        drawRow(panelXs[0], panelTop + 44, 'Total profit', fmtMoney(deliveryProfit));
-
-        // Fleet fuelling totals.
-        drawPanelShell(panelXs[1], 'Fleet Fuelling', [67, 56, 202], [245, 243, 255]);
-        drawRow(panelXs[1], panelTop + 20, 'White oils (litres)', fmtQty(whiteOilFleetLitres));
-        drawRow(panelXs[1], panelTop + 32, 'Other products (litres)', fmtQty(otherFleetLitres));
-        drawRow(panelXs[1], panelTop + 44, 'Total amount', fmtMoney(fleetSpend));
-
-        // Profit payable to trucks.
-        drawPanelShell(panelXs[2], 'Profit Payable to Trucks', [180, 83, 9], [255, 250, 240]);
+        doc.setFontSize(6.5);
+        doc.setTextColor(90, 90, 95);
+        doc.text(label, x + 4, rowY);
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(12);
-        if (profitPayable >= 0) {
-          doc.setTextColor(180, 83, 9);
-        } else {
-          doc.setTextColor(190, 30, 45);
-        }
-        doc.text(fmtMoney(profitPayable), panelXs[2] + panelWidth / 2, panelTop + 22, {
-          align: 'center'
-        });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.3);
-        doc.setTextColor(110, 110, 115);
-        doc.text('Total delivery profit minus fleet consumption', panelXs[2] + panelWidth / 2, panelTop + 27, {
-          align: 'center'
-        });
-        doc.setDrawColor(235, 225, 210);
-        doc.line(panelXs[2] + 4, panelTop + 31, panelXs[2] + panelWidth - 4, panelTop + 31);
-        drawRow(panelXs[2], panelTop + 39, 'Delivery profit', fmtMoney(deliveryProfit));
-        drawRow(panelXs[2], panelTop + 48, 'Less fleet amount', fmtMoney(fleetSpend));
+        doc.setFontSize(7.8);
+        doc.setTextColor(30, 35, 40);
+        doc.text(value, x + panelWidth - 4, rowY, { align: 'right' });
+      };
 
-        cursor = panelTop + panelHeight + 10;
-      } else {
-        doc.setFontSize(10);
-        doc.setTextColor(0, 0, 0);
-        doc.text('No records match the current filters.', 14, cursor);
-        cursor += 10;
-      }
+      drawPanelShell(panelXs[0], panelYs[0], 'Deliveries', [16, 122, 87], [240, 253, 247]);
+      drawRow(panelXs[0], panelYs[0], panelYs[0] + 18, 'Total quantity delivered', fmtQty(deliveryQty));
+      drawRow(panelXs[0], panelYs[0], panelYs[0] + 27, 'Total value', fmtMoney(deliveryAmount));
+      drawRow(panelXs[0], panelYs[0], panelYs[0] + 36, 'Total profit', fmtMoney(deliveryProfit));
 
-      // Combined customer report: one summary block per station.
+      drawPanelShell(panelXs[1], panelYs[0], 'Fleet Fuelling', [67, 56, 202], [245, 243, 255]);
+      drawRow(panelXs[1], panelYs[0], panelYs[0] + 18, 'White oils (litres)', fmtQty(whiteOilLitres));
+      drawRow(panelXs[1], panelYs[0], panelYs[0] + 27, 'Other products (litres)', fmtQty(otherLitres));
+      drawRow(panelXs[1], panelYs[0], panelYs[0] + 36, 'Total amount', fmtMoney(fleetSpend));
+
+      drawPanelShell(panelXs[0], panelYs[1], 'Payments & Balance', [15, 118, 110], [240, 253, 250]);
+      drawRow(panelXs[0], panelYs[1], panelYs[1] + 18, 'Payments received (period)', fmtMoney(payments));
+      drawRow(panelXs[0], panelYs[1], panelYs[1] + 27, 'Closing balance', fmtMoney(closing));
+      drawRow(
+        panelXs[0],
+        panelYs[1],
+        panelYs[1] + 36,
+        'Delivery / payment records',
+        `${periodDeliveries.length} / ${periodPayments.length}`
+      );
+
+      drawPanelShell(panelXs[1], panelYs[1], 'Profit Payable to Trucks', [180, 83, 9], [255, 250, 240]);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(profitPayable >= 0 ? 180 : 190, profitPayable >= 0 ? 83 : 30, profitPayable >= 0 ? 9 : 45);
+      doc.text(fmtMoney(profitPayable), panelXs[1] + panelWidth / 2, panelYs[1] + 19, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.3);
+      doc.setTextColor(110, 110, 115);
+      doc.text('Delivery profit minus fleet consumption', panelXs[1] + panelWidth / 2, panelYs[1] + 26, {
+        align: 'center'
+      });
+      doc.setDrawColor(235, 225, 210);
+      doc.line(panelXs[1] + 6, panelYs[1] + 30, panelXs[1] + panelWidth - 6, panelYs[1] + 30);
+      drawRow(
+        panelXs[1],
+        panelYs[1],
+        panelYs[1] + 36,
+        'Delivery profit / Less fleet',
+        `${fmtNum(deliveryProfit)} / ${fmtNum(fleetSpend)}`
+      );
+
+      const noteY = panelYs[1] + panelHeight + 10;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7);
+      doc.setTextColor(95, 95, 100);
+      doc.text(
+        isCombined
+          ? `Prepared for ${customerName}. This statement combines ${scopeStations.length} stations, all deliveries, fleet fuelling and customer payments.`
+          : `Prepared for ${customerName}. Deliveries are debits, payments are credits, and the balance runs in the final column.`,
+        14,
+        noteY,
+        { maxWidth: 182 }
+      );
+
+      // ---- Station summary (combined customers) on page 2.
+      let cursor = noteY + 10;
       if (isCombined && stationSummaries.length > 0) {
-        cursor = sectionTitle('Station Summary', cursor);
+        doc.addPage();
+        cursor = sectionTitle('STATION SUMMARY', 18);
+        doc.setFontSize(7);
+        doc.setTextColor(95, 95, 100);
+        doc.text('Deliveries, fleet consumption, payments and closing balance for every station.', 14, cursor);
+        cursor += 4;
 
-        const summaryBodyStyles = { ...bodyStyles, fontSize: 6.2, cellPadding: 1 };
-        const summaryHeadStyles = { ...headStyles, fontSize: 6.2 };
-        const summaryFootStyles = { ...footStyles, fontSize: 6.2 };
+        const summaryBody = stationSummaries.map(row => [
+          row.stationName,
+          fmtNum(row.deliveriesQty),
+          fmtNum(row.deliveriesValue),
+          fmtNum(row.deliveriesProfit),
+          fmtNum(row.fleetAmount),
+          fmtNum(row.payments),
+          fmtNum(row.closingBalance),
+          fmtNum(row.profitPayable)
+        ]);
+        summaryBody.push([
+          'Total',
+          fmtNum(stationSummaryTotals.deliveriesQty),
+          fmtNum(stationSummaryTotals.deliveriesValue),
+          fmtNum(stationSummaryTotals.deliveriesProfit),
+          fmtNum(stationSummaryTotals.fleetAmount),
+          fmtNum(stationSummaryTotals.payments),
+          fmtNum(stationSummaryTotals.closingBalance),
+          fmtNum(stationSummaryTotals.profitPayable)
+        ]);
 
         autoTable(doc, {
           startY: cursor,
           theme: 'grid',
           margin: tableMargin,
-          head: [
-            [
-              'Station',
-              'Deliveries (L)',
-              'Deliveries Value (KES)',
-              'Delivery Profit (KES)',
-              'Fleet White Oils (L)',
-              'Fleet Other (L)',
-              'Fleet Amount (KES)',
-              'Profit Payable (KES)'
-            ]
-          ],
-          body: stationSummaries.map(row => [
-            row.stationName,
-            fmtNum(row.deliveriesQty),
-            fmtNum(row.deliveriesValue),
-            fmtNum(row.deliveriesProfit),
-            fmtNum(row.fleetWhiteOilLitres),
-            fmtNum(row.fleetOtherLitres),
-            fmtNum(row.fleetAmount),
-            fmtNum(row.profitPayable)
-          ]),
-          foot: [
-            [
-              'Total',
-              fmtNum(stationSummaryTotals.deliveriesQty),
-              fmtNum(stationSummaryTotals.deliveriesValue),
-              fmtNum(stationSummaryTotals.deliveriesProfit),
-              fmtNum(stationSummaryTotals.fleetWhiteOilLitres),
-              fmtNum(stationSummaryTotals.fleetOtherLitres),
-              fmtNum(stationSummaryTotals.fleetAmount),
-              fmtNum(stationSummaryTotals.profitPayable)
-            ]
-          ],
-          headStyles: summaryHeadStyles,
-          bodyStyles: summaryBodyStyles,
-          footStyles: summaryFootStyles,
+          head: [[
+            'Station',
+            'Deliveries (L)',
+            'Value (KES)',
+            'Profit (KES)',
+            'Fleet (KES)',
+            'Payments (KES)',
+            'Balance (KES)',
+            'Payable (KES)'
+          ]],
+          body: summaryBody,
+          headStyles: { ...headStyles, fontSize: 6 },
+          bodyStyles: { ...bodyStyles, fontSize: 6 },
           columnStyles: {
             1: { halign: 'right' },
             2: { halign: 'right' },
@@ -1033,124 +1356,172 @@ export default function StationDashboard({
             5: { halign: 'right' },
             6: { halign: 'right' },
             7: { halign: 'right' }
+          },
+          didParseCell: data => {
+            if (data.section === 'body' && data.row.index === summaryBody.length - 1) {
+              data.cell.styles.fontStyle = 'bold';
+              data.cell.styles.fillColor = [245, 245, 245];
+            }
           }
         });
 
-        cursor = (doc as any).lastAutoTable.finalY + 10;
-
-        // Detailed ledgers start on a fresh page after the station summary.
-        doc.addPage();
-        cursor = 20;
-      }
-
-      if (filteredDeliveries.length > 0) {
-        if (cursor > 250) {
-          doc.addPage();
-          cursor = 20;
-        }
-        cursor = sectionTitle('Customer Deliveries', cursor);
-        const head = [
-          'Date & Time',
-          ...(isCombined ? ['Station'] : []),
-          'Product',
-          'Quantity (Litres)',
-          'Margin (KES/L)',
-          'Profit (KES)',
-          'Amount (KES)'
-        ];
-        const foot = isCombined
-          ? [['', '', '', deliveryQty.toFixed(2), '', deliveryProfit.toFixed(2), deliveryAmount.toFixed(2)]]
-          : [['', '', deliveryQty.toFixed(2), '', deliveryProfit.toFixed(2), deliveryAmount.toFixed(2)]];
-
-        autoTable(doc, {
-          startY: cursor,
-          theme: 'grid',
-          margin: tableMargin,
-          head: [head],
-          body: filteredDeliveries.map(r => [
-            format(r.date, 'dd-MMM-yyyy HH:mm'),
-            ...(isCombined ? [r.stationName] : []),
-            r.product,
-            r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
-            r.marginPerLitre.toFixed(2),
-            r.margin.toFixed(2),
-            r.amount.toFixed(2)
-          ]),
-          foot,
-          headStyles,
-          bodyStyles,
-          footStyles,
-          columnStyles: isCombined
-            ? {
-                3: { halign: 'right' },
-                4: { halign: 'right' },
-                5: { halign: 'right' },
-                6: { halign: 'right' }
-              }
-            : {
-                2: { halign: 'right' },
-                3: { halign: 'right' },
-                4: { halign: 'right' },
-                5: { halign: 'right' }
-              }
-        });
-        cursor = (doc as any).lastAutoTable.finalY + 10;
-      }
-
-      if (filteredFleet.length > 0) {
-        if (cursor > 250) {
-          doc.addPage();
-          cursor = 20;
-        }
-        cursor = sectionTitle('Fleet Fuelling', cursor);
-        const head = [
-          'Date & Time',
-          ...(isCombined ? ['Station'] : []),
-          'Truck / Vehicle',
-          'Product',
-          'Quantity (Litres)',
-          'Amount (KES)'
-        ];
-        const foot = isCombined
-          ? [['', '', '', '', fleetQty.toFixed(2), fleetSpend.toFixed(2)]]
-          : [['', '', '', fleetQty.toFixed(2), fleetSpend.toFixed(2)]];
-
-        autoTable(doc, {
-          startY: cursor,
-          theme: 'grid',
-          margin: tableMargin,
-          head: [head],
-          body: filteredFleet.map(f => [
-            format(f.date, 'dd-MMM-yyyy HH:mm'),
-            ...(isCombined ? [f.stationName] : []),
-            f.truck,
-            f.product,
-            f.quantity.toFixed(2),
-            f.amount.toFixed(2)
-          ]),
-          foot,
-          headStyles,
-          bodyStyles,
-          footStyles,
-          columnStyles: isCombined
-            ? {
-                4: { halign: 'right' },
-                5: { halign: 'right' }
-              }
-            : {
-                3: { halign: 'right' },
-                4: { halign: 'right' }
-              }
-        });
-        cursor = (doc as any).lastAutoTable.finalY + 10;
-      }
-
-      if (filteredDeliveries.length === 0 && filteredFleet.length === 0) {
-        doc.setFontSize(10);
+        cursor = (doc as any).lastAutoTable.finalY + 8;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
         doc.setTextColor(0, 0, 0);
-        doc.text('No records match the current filters.', 14, cursor);
+        doc.text(`Closing balance carried forward: ${fmtMoney(closing)}`, 14, cursor);
         cursor += 10;
       }
+
+      // ---- Customer statement: deliveries (debit) + payments (credit).
+      if (!isCombined) {
+        doc.addPage();
+        cursor = 18;
+      } else if (cursor > 235) {
+        doc.addPage();
+        cursor = 18;
+      }
+
+      cursor = sectionTitle('CUSTOMER STATEMENT', cursor);
+      doc.setFontSize(7);
+      doc.setTextColor(95, 95, 100);
+      doc.text('Deliveries are debits, payments are credits, and the balance runs in the final column.', 14, cursor);
+      cursor += 4;
+
+      const statementHead = [
+        'Date',
+        ...(showStationColumn ? ['Station'] : []),
+        'Details',
+        'Qty (L)',
+        'Debit (KES)',
+        'Credit (KES)',
+        'Balance (KES)'
+      ];
+      const statementBody = statementRows.map(row => [
+        row.date ? dateLabel(row.date) : 'Opening',
+        ...(showStationColumn ? [row.stationName] : []),
+        row.details,
+        row.quantity > 0 ? fmtNum(row.quantity) : '',
+        row.debit > 0 ? fmtNum(row.debit) : '',
+        row.credit > 0 ? fmtNum(row.credit) : '',
+        fmtNum(row.balance)
+      ]);
+
+      if (statementBody.length === 0) {
+        doc.setFontSize(9);
+        doc.setTextColor(0, 0, 0);
+        doc.text('No deliveries or payments match the current filters.', 14, cursor + 6);
+        cursor += 12;
+      } else {
+        autoTable(doc, {
+          startY: cursor,
+          theme: 'grid',
+          margin: tableMargin,
+          head: [statementHead],
+          body: statementBody,
+          headStyles: { ...headStyles, fontSize: 6.5 },
+          bodyStyles: { ...bodyStyles, fontSize: 6.5 },
+          columnStyles: {
+            [showStationColumn ? 3 : 2]: { halign: 'right' },
+            [showStationColumn ? 4 : 3]: { halign: 'right' },
+            [showStationColumn ? 5 : 4]: { halign: 'right' },
+            [showStationColumn ? 6 : 5]: { halign: 'right' }
+          }
+        });
+        cursor = (doc as any).lastAutoTable.finalY + 7;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(0, 0, 0);
+      doc.text(`Payments received: ${fmtMoney(payments)}`, 14, cursor);
+      doc.text(`Closing balance: ${fmtMoney(closing)}`, 118, cursor);
+      cursor += 8;
+
+      // ---- Fleet fuelling detail on a clean page.
+      if (periodFleet.length > 0) {
+        doc.addPage();
+        cursor = sectionTitle('FLEET FUELLING', 18);
+        doc.setFontSize(7);
+        doc.setTextColor(95, 95, 100);
+        doc.text('Fuel consumed by company trucks at the station(s) in this report.', 14, cursor);
+        cursor += 4;
+
+        const fleetHead = [
+          'Date',
+          ...(showStationColumn ? ['Station'] : []),
+          'Truck / Vehicle',
+          'Product',
+          'Qty (L)',
+          'Amount (KES)'
+        ];
+        autoTable(doc, {
+          startY: cursor,
+          theme: 'grid',
+          margin: tableMargin,
+          head: [fleetHead],
+          body: periodFleet.map(f => [
+            dateLabel(f.date),
+            ...(showStationColumn ? [f.stationName] : []),
+            f.truck,
+            f.product,
+            fmtNum(f.quantity),
+            fmtNum(f.amount)
+          ]),
+          headStyles: { ...headStyles, fontSize: 6.5 },
+          bodyStyles: { ...bodyStyles, fontSize: 6.5 },
+          columnStyles: {
+            [showStationColumn ? 4 : 3]: { halign: 'right' },
+            [showStationColumn ? 5 : 4]: { halign: 'right' }
+          }
+        });
+        cursor = (doc as any).lastAutoTable.finalY + 10;
+      }
+
+      // ---- One totals block at the bottom, never repeated per page.
+      if (cursor > 232) {
+        doc.addPage();
+        cursor = 18;
+      }
+      cursor = sectionTitle('REPORT TOTALS', cursor);
+      autoTable(doc, {
+        startY: cursor,
+        theme: 'grid',
+        margin: tableMargin,
+        head: [[
+          'Deliveries (L)',
+          'Deliveries Value',
+          'Delivery Profit',
+          'Fleet (L)',
+          'Fleet Amount',
+          'Payments',
+          'Closing Balance',
+          'Profit Payable'
+        ]],
+        body: [[
+          fmtNum(deliveryQty),
+          fmtNum(deliveryAmount),
+          fmtNum(deliveryProfit),
+          fmtNum(fleetQty),
+          fmtNum(fleetSpend),
+          fmtNum(payments),
+          fmtNum(closing),
+          fmtNum(profitPayable)
+        ]],
+        headStyles: { ...headStyles, fontSize: 5.8 },
+        bodyStyles: { ...bodyStyles, fontSize: 7.5, fontStyle: 'bold' },
+        columnStyles: {
+          0: { halign: 'right' },
+          1: { halign: 'right' },
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right' },
+          5: { halign: 'right' },
+          6: { halign: 'right' },
+          7: { halign: 'right' }
+        }
+      });
+      cursor = (doc as any).lastAutoTable.finalY + 10;
 
       addPdfFooter(doc, cursor, stationLabel, 'P.O BOX 342');
       doc.save(`${filename}.pdf`);
@@ -1182,7 +1553,7 @@ export default function StationDashboard({
     );
   }
 
-  const rateLabel = totals.effectiveMargin > 0 ? `${formatCurrency(totals.effectiveMargin)}/L` : '—';
+  const rateLabel = totals.totalLitres > 0 ? `${formatCurrency(totals.totalAmount / totals.totalLitres)}/L` : '—';
   const fmt2 = (value: number) =>
     value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -1236,7 +1607,7 @@ export default function StationDashboard({
                   {isCombined
                     ? 'Combined view'
                     : station.profitable
-                      ? `${formatCurrency(station.margin || 0)}/L margin`
+                      ? 'Profit tracked'
                       : 'Profit off'}
                 </span>
               </div>
@@ -1292,87 +1663,52 @@ export default function StationDashboard({
         </div>
       </div>
 
-      {/* KPI strip — reflects the ledger below */}
+      {/* Account summary — the money picture for the selected period */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {!isFleet ? (
-          <>
-            <div className="glass-panel rounded-xl p-4 border border-emerald-500/30 bg-emerald-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Value</p>
-                <Coins className="w-4 h-4 text-emerald-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-emerald-400">{formatCurrency(totals.totalAmount)}</div>
-              <p className="text-[10px] text-theme-text-muted">{totals.count} deliveries</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-emerald-500/30 bg-emerald-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Quantity</p>
-                <Fuel className="w-4 h-4 text-emerald-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-emerald-400">
-                {formatLitres(totals.totalLitres)} <span className="text-xs">L</span>
-              </div>
-              <p className="text-[10px] text-theme-text-muted">litres billed</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">
-                  {isCombined ? 'Avg. Margin' : 'Margin'}
-                </p>
-                <Percent className="w-4 h-4 text-violet-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-violet-300">{rateLabel}</div>
-              <p className="text-[10px] text-theme-text-muted">{isCombined ? 'blended per litre' : 'per litre'}</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Profit</p>
-                <TrendingUp className="w-4 h-4 text-amber-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-amber-300">{formatCurrency(totals.totalMargin)}</div>
-              <p className="text-[10px] text-theme-text-muted">litres × margin</p>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Fills</p>
-                <Truck className="w-4 h-4 text-violet-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-violet-400">{totals.fleetCount}</div>
-              <p className="text-[10px] text-theme-text-muted">fleet fills</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Quantity</p>
-                <Fuel className="w-4 h-4 text-violet-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-violet-400">
-                {formatLitres(totals.fleetLitres)} <span className="text-xs">L</span>
-              </div>
-              <p className="text-[10px] text-theme-text-muted">litres fuelling</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Spend</p>
-                <Coins className="w-4 h-4 text-violet-400" />
-              </div>
-              <div className="mt-2 text-2xl font-black font-mono text-violet-300">{formatCurrency(totals.fleetTotal)}</div>
-              <p className="text-[10px] text-theme-text-muted">fleet cost</p>
-            </div>
-            <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
-              <div className="flex justify-between items-start">
-                <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Net Position</p>
-                <TrendingUp className="w-4 h-4 text-amber-400" />
-              </div>
-              <div className={`mt-2 text-2xl font-black font-mono ${totals.netPosition >= 0 ? 'text-amber-300' : 'text-red-400'}`}>
-                {formatCurrency(totals.netPosition)}
-              </div>
-              <p className="text-[10px] text-theme-text-muted">profit − fleet spend</p>
-            </div>
-          </>
-        )}
+        <div className="glass-panel rounded-xl p-4 border border-emerald-500/30 bg-emerald-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Delivered</p>
+            <Fuel className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-emerald-400">
+            {formatLitres(totals.totalLitres)} <span className="text-xs">L</span>
+          </div>
+          <p className="text-[10px] text-theme-text-muted">
+            {totals.count} deliveries • {formatCurrency(totals.totalAmount)}
+          </p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Delivery Profit</p>
+            <TrendingUp className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-amber-300">{formatCurrency(totals.totalMargin)}</div>
+          <p className="text-[10px] text-theme-text-muted">
+            Profit payable {formatCurrency(totals.profitPayable)}
+          </p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Fleet Fuelling</p>
+            <Truck className="w-4 h-4 text-violet-400" />
+          </div>
+          <div className="mt-2 text-2xl font-black font-mono text-violet-300">{formatCurrency(totals.fleetTotal)}</div>
+          <p className="text-[10px] text-theme-text-muted">
+            {formatLitres(totals.fleetLitres)} L • {totals.fleetCount} fills
+          </p>
+        </div>
+        <div className="glass-panel rounded-xl p-4 border border-teal-500/30 bg-teal-500/[0.03]">
+          <div className="flex justify-between items-start">
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Closing Balance</p>
+            <Scale className="w-4 h-4 text-teal-400" />
+          </div>
+          <div className={`mt-2 text-2xl font-black font-mono ${closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
+            {formatCurrency(closingBalance)}
+          </div>
+          <p className="text-[10px] text-theme-text-muted">
+            Payments {formatCurrency(paymentsTotal)}
+          </p>
+        </div>
       </div>
 
       {/* Per-station summary — combined customer view */}
@@ -1382,7 +1718,7 @@ export default function StationDashboard({
             <div>
               <h3 className="text-sm font-black text-theme-text tracking-tight">Station Summary</h3>
               <p className="text-[10px] text-theme-text-muted">
-                Deliveries and fleet consumption for each of the {stationSummaries.length} stations
+                Deliveries, fleet consumption, payments and closing balance across {scopeStations.length} stations
               </p>
             </div>
             <span className="text-[10px] font-bold text-violet-300 bg-violet-500/10 border border-violet-500/25 px-2.5 py-1 rounded-lg">
@@ -1395,26 +1731,31 @@ export default function StationDashboard({
                 <tr className="modern-tr">
                   <th className="modern-th">Station</th>
                   <th className="modern-th text-right">Deliveries (L)</th>
-                  <th className="modern-th text-right">Deliveries Value (KES)</th>
-                  <th className="modern-th text-right">Delivery Profit (KES)</th>
-                  <th className="modern-th text-right">Fleet White Oils (L)</th>
-                  <th className="modern-th text-right">Fleet Other (L)</th>
-                  <th className="modern-th text-right">Fleet Amount (KES)</th>
-                  <th className="modern-th text-right">Profit Payable (KES)</th>
+                  <th className="modern-th text-right">Value (KES)</th>
+                  <th className="modern-th text-right">Profit (KES)</th>
+                  <th className="modern-th text-right">Fleet (KES)</th>
+                  <th className="modern-th text-right">Payments (KES)</th>
+                  <th className="modern-th text-right">Balance (KES)</th>
+                  <th className="modern-th text-right">Payable (KES)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {stationSummaries.map(row => (
-                  <tr key={row.key} className="hover:bg-white/[0.03] transition-colors">
-                    <td className="modern-td font-semibold text-theme-text whitespace-nowrap">
+                  <tr
+                    key={row.key}
+                    className={`transition-colors ${row.synthetic ? 'bg-white/[0.015]' : 'hover:bg-white/[0.03]'}`}
+                  >
+                    <td className={`modern-td whitespace-nowrap ${row.synthetic ? 'italic text-theme-text-muted' : 'font-semibold text-theme-text'}`}>
                       {row.stationName}
                     </td>
                     <td className="modern-td text-right font-mono text-emerald-300">{fmt2(row.deliveriesQty)}</td>
                     <td className="modern-td text-right font-mono text-indigo-300">{fmt2(row.deliveriesValue)}</td>
                     <td className="modern-td text-right font-mono font-bold text-amber-300">{fmt2(row.deliveriesProfit)}</td>
-                    <td className="modern-td text-right font-mono text-violet-300">{fmt2(row.fleetWhiteOilLitres)}</td>
-                    <td className="modern-td text-right font-mono text-cyan-300">{fmt2(row.fleetOtherLitres)}</td>
                     <td className="modern-td text-right font-mono text-violet-300">{fmt2(row.fleetAmount)}</td>
+                    <td className="modern-td text-right font-mono text-teal-300">{fmt2(row.payments)}</td>
+                    <td className={`modern-td text-right font-mono font-bold ${row.closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
+                      {fmt2(row.closingBalance)}
+                    </td>
                     <td className={`modern-td text-right font-mono font-bold ${row.profitPayable >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
                       {fmt2(row.profitPayable)}
                     </td>
@@ -1429,9 +1770,11 @@ export default function StationDashboard({
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">{fmt2(stationSummaryTotals.deliveriesQty)}</td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-indigo-300">{fmt2(stationSummaryTotals.deliveriesValue)}</td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">{fmt2(stationSummaryTotals.deliveriesProfit)}</td>
-                  <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">{fmt2(stationSummaryTotals.fleetWhiteOilLitres)}</td>
-                  <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-cyan-300">{fmt2(stationSummaryTotals.fleetOtherLitres)}</td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">{fmt2(stationSummaryTotals.fleetAmount)}</td>
+                  <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-teal-300">{fmt2(stationSummaryTotals.payments)}</td>
+                  <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${stationSummaryTotals.closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
+                    {fmt2(stationSummaryTotals.closingBalance)}
+                  </td>
                   <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${stationSummaryTotals.profitPayable >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
                     {fmt2(stationSummaryTotals.profitPayable)}
                   </td>
@@ -1449,10 +1792,21 @@ export default function StationDashboard({
             <h3 className="text-sm font-black text-theme-text tracking-tight">Trend</h3>
             <p className="text-[10px] text-theme-text-muted">Bars: quantity | Line: amount</p>
           </div>
-          <span className="text-[10px] font-bold text-theme-text-muted bg-white/[0.03] border border-theme-border px-2.5 py-1 rounded-lg">
-            {isFleet ? 'Fleet fuelling' : 'Customer deliveries'}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-bold text-theme-text-muted bg-white/[0.03] border border-theme-border px-2.5 py-1 rounded-lg">
+              {isFleet ? 'Fleet fuelling' : 'Customer deliveries'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowTrend(value => !value)}
+              aria-expanded={showTrend}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+            >
+              {showTrend ? 'Hide graph' : 'Show graph'}
+            </button>
+          </div>
         </div>
+        {showTrend && (
         <div className="h-60 w-full">
           {chartData.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-theme-text-muted bg-white/[0.02] rounded-xl border border-dashed border-theme-border">
@@ -1517,6 +1871,7 @@ export default function StationDashboard({
             </ResponsiveContainer>
           )}
         </div>
+        )}
       </div>
 
       {/* Ledger */}
@@ -1524,11 +1879,22 @@ export default function StationDashboard({
         <div className="p-4 border-b border-theme-border flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
           <div>
             <h3 className="text-sm font-black text-theme-text tracking-tight">
-              {isFleet ? 'Fleet Fuelling' : 'Deliveries'}
+              {ledgerView === 'fleet'
+                ? 'Fleet Fuelling'
+                : ledgerView === 'payments'
+                  ? 'Customer Payments'
+                  : ledgerView === 'statement'
+                    ? 'Customer Statement'
+                    : 'Deliveries'}
             </h3>
             <p className="text-[10px] text-theme-text-muted">
-              {isFleet ? filteredFleet.length : filteredDeliveries.length} record
-              {(isFleet ? filteredFleet.length : filteredDeliveries.length) !== 1 ? 's' : ''}
+              {ledgerView === 'fleet'
+                ? `${filteredFleet.length} fleet record${filteredFleet.length === 1 ? '' : 's'}`
+                : ledgerView === 'payments'
+                  ? `${filteredPayments.length} payment${filteredPayments.length === 1 ? '' : 's'}`
+                  : ledgerView === 'statement'
+                    ? `${statementRows.length} ledger line${statementRows.length === 1 ? '' : 's'} · deliveries + payments`
+                    : `${filteredDeliveries.length} delivery record${filteredDeliveries.length === 1 ? '' : 's'}`}
             </p>
           </div>
 
@@ -1541,10 +1907,40 @@ export default function StationDashboard({
                   setProductFilter('all');
                 }}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                  !isFleet ? 'bg-emerald-500/15 text-emerald-300' : 'text-theme-text-muted hover:text-theme-text'
+                  ledgerView === 'deliveries'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
                 }`}
               >
-                Customer Deliveries
+                Deliveries
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerView('statement');
+                  setProductFilter('all');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                  ledgerView === 'statement'
+                    ? 'bg-teal-500/15 text-teal-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
+                }`}
+              >
+                Statement
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLedgerView('payments');
+                  setProductFilter('all');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                  ledgerView === 'payments'
+                    ? 'bg-sky-500/15 text-sky-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
+                }`}
+              >
+                Payments
               </button>
               <button
                 type="button"
@@ -1553,25 +1949,29 @@ export default function StationDashboard({
                   setProductFilter('all');
                 }}
                 className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                  isFleet ? 'bg-violet-500/15 text-violet-300' : 'text-theme-text-muted hover:text-theme-text'
+                  ledgerView === 'fleet'
+                    ? 'bg-violet-500/15 text-violet-300'
+                    : 'text-theme-text-muted hover:text-theme-text'
                 }`}
               >
-                Fleet Fuelling
+                Fleet
               </button>
             </div>
             <input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className={filterInputClass} title="From date" />
             <input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className={filterInputClass} title="To date" />
-            <select
-              value={productFilter}
-              onChange={e => setProductFilter(e.target.value)}
-              className={`${filterInputClass} cursor-pointer pr-2`}
-              title="Product filter"
-            >
-              <option value="all" className="bg-[#09090B] text-theme-text">All products</option>
-              {productOptions.map(p => (
-                <option key={p} value={p} className="bg-[#09090B] text-theme-text">{p}</option>
-              ))}
-            </select>
+            {ledgerView !== 'payments' && ledgerView !== 'statement' && (
+              <select
+                value={productFilter}
+                onChange={e => setProductFilter(e.target.value)}
+                className={`${filterInputClass} cursor-pointer pr-2`}
+                title="Product filter"
+              >
+                <option value="all" className="bg-[#09090B] text-theme-text">All products</option>
+                {productOptions.map(p => (
+                  <option key={p} value={p} className="bg-[#09090B] text-theme-text">{p}</option>
+                ))}
+              </select>
+            )}
             <div className="relative w-full sm:w-56">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-theme-text-muted" />
               <input
@@ -1585,18 +1985,17 @@ export default function StationDashboard({
           </div>
         </div>
 
-        {!isFleet ? (
+        {ledgerView === 'deliveries' && (
           <div className="overflow-x-auto">
             <table className="modern-table">
               <thead>
                 <tr className="modern-tr">
-                  <th className="modern-th">Date &amp; Time</th>
+                  <th className="modern-th">Date</th>
                   {isCombined && <th className="modern-th">Station</th>}
                   <th className="modern-th">Product</th>
                   <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">
                     Quantity (Litres)
                   </th>
-                  <th className="modern-th text-right">Margin (KES/L)</th>
                   <th className="modern-th text-right">Profit (KES)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
@@ -1604,7 +2003,7 @@ export default function StationDashboard({
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {filteredDeliveries.length === 0 ? (
                   <tr>
-                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    <td colSpan={isCombined ? 6 : 5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
                       No deliveries for this filter
                     </td>
                   </tr>
@@ -1612,7 +2011,7 @@ export default function StationDashboard({
                   filteredDeliveries.map(r => (
                     <tr key={r.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(r.date, 'dd-MMM-yyyy HH:mm')}
+                        {dateLabel(r.date)}
                       </td>
                       {isCombined && (
                         <td className="modern-td text-xs text-theme-text whitespace-nowrap">{r.stationName}</td>
@@ -1631,9 +2030,6 @@ export default function StationDashboard({
                             {formatLitres(r.litres)} L total
                           </span>
                         )}
-                      </td>
-                      <td className="modern-td text-right font-mono text-violet-300">
-                        {r.marginPerLitre.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="modern-td text-right font-mono font-bold text-amber-300">
                         {r.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1655,28 +2051,163 @@ export default function StationDashboard({
                       Summary
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
-                      {totals.totalLitres.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                    </td>
-                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
-                      {totals.effectiveMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {filteredDeliveries.reduce((s, r) => s + r.litres, 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">
-                      {totals.totalMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {filteredDeliveries.reduce((s, r) => s + r.margin, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-indigo-300">
-                      {totals.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {filteredDeliveries.reduce((s, r) => s + r.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                   </tr>
                 </tfoot>
               )}
             </table>
           </div>
-        ) : (
+        )}
+
+        {ledgerView === 'statement' && (
           <div className="overflow-x-auto">
             <table className="modern-table">
               <thead>
                 <tr className="modern-tr">
-                  <th className="modern-th">Date &amp; Time</th>
+                  <th className="modern-th">Date</th>
+                  {isCombined && <th className="modern-th">Station</th>}
+                  <th className="modern-th">Details</th>
+                  <th className="modern-th text-right">Qty (L)</th>
+                  <th className="modern-th text-right">Debit (KES)</th>
+                  <th className="modern-th text-right">Credit (KES)</th>
+                  <th className="modern-th text-right">Balance (KES)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-theme-border text-sm font-medium">
+                {statementRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                      No deliveries or payments for this filter
+                    </td>
+                  </tr>
+                ) : (
+                  statementRows.map(row => (
+                    <tr
+                      key={row.id}
+                      className={`transition-colors ${
+                        row.id === 'opening' ? 'bg-white/[0.02]' : 'hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
+                        {row.date ? dateLabel(row.date) : 'Opening'}
+                      </td>
+                      {isCombined && (
+                        <td className="modern-td text-xs text-theme-text whitespace-nowrap">{row.stationName}</td>
+                      )}
+                      <td className={`modern-td text-xs ${row.credit > 0 ? 'text-teal-300' : 'text-theme-text'}`}>
+                        {row.details}
+                      </td>
+                      <td className="modern-td text-right font-mono text-theme-text">
+                        {row.quantity > 0 ? row.quantity.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className="modern-td text-right font-mono text-indigo-300">
+                        {row.debit > 0 ? row.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className="modern-td text-right font-mono text-teal-300">
+                        {row.credit > 0 ? row.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className={`modern-td text-right font-mono font-bold ${row.balance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
+                        {row.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {statementRows.length > 0 && (
+                <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
+                  <tr>
+                    <td
+                      colSpan={isCombined ? 3 : 2}
+                      className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted"
+                    >
+                      Closing
+                    </td>
+                    <td className="px-4 sm:px-6 py-3" />
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-indigo-300">
+                      {periodDeliveries.reduce((s, r) => s + r.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-teal-300">
+                      {paymentsTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
+                      {closingBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
+
+        {ledgerView === 'payments' && (
+          <div className="overflow-x-auto">
+            <table className="modern-table">
+              <thead>
+                <tr className="modern-tr">
+                  <th className="modern-th">Date</th>
+                  {isCombined && <th className="modern-th">Allocated To</th>}
+                  <th className="modern-th">Invoice(s) Settled</th>
+                  <th className="modern-th text-right">Amount (KES)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-theme-border text-sm font-medium">
+                {filteredPayments.length === 0 ? (
+                  <tr>
+                    <td colSpan={isCombined ? 4 : 3} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                      No payments for this filter
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPayments.map(p => (
+                    <tr key={p.id} className="hover:bg-white/[0.03] transition-colors">
+                      <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
+                        {dateLabel(p.date)}
+                      </td>
+                      {isCombined && (
+                        <td className="modern-td text-xs text-theme-text">{p.stationName}</td>
+                      )}
+                      <td className="modern-td text-xs text-theme-text-muted">
+                        {p.invoiceNumbers || 'Customer account'}
+                      </td>
+                      <td className="modern-td text-right font-mono font-bold text-teal-300">
+                        {p.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              {filteredPayments.length > 0 && (
+                <tfoot className="border-t-2 border-theme-border bg-white/[0.02]">
+                  <tr>
+                    <td
+                      colSpan={isCombined ? 3 : 2}
+                      className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted"
+                    >
+                      Payments
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-teal-300">
+                      {filteredPayments.reduce((s, p) => s + p.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
+
+        {ledgerView === 'fleet' && (
+          <div className="overflow-x-auto">
+            <table className="modern-table">
+              <thead>
+                <tr className="modern-tr">
+                  <th className="modern-th">Date</th>
                   {isCombined && <th className="modern-th">Station</th>}
                   <th className="modern-th">Truck / Vehicle</th>
                   <th className="modern-th">Product</th>
@@ -1695,7 +2226,7 @@ export default function StationDashboard({
                   filteredFleet.map(f => (
                     <tr key={f.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(f.date, 'dd-MMM-yyyy HH:mm')}
+                        {dateLabel(f.date)}
                       </td>
                       {isCombined && (
                         <td className="modern-td text-xs text-theme-text whitespace-nowrap">{f.stationName}</td>
@@ -1726,10 +2257,10 @@ export default function StationDashboard({
                       Summary
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
-                      {totals.fleetLitres.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {filteredFleet.reduce((s, f) => s + f.quantity, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
-                      {totals.fleetTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {filteredFleet.reduce((s, f) => s + f.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                   </tr>
                 </tfoot>
