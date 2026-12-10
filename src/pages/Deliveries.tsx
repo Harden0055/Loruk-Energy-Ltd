@@ -319,7 +319,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
       totalAmount: String(d.totalAmount),
       superAmount: String(d.superAmount || 0),
       dieselAmount: String(d.dieselAmount || 0),
-      date: format(d.date, "yyyy-MM-dd'T'HH:mm")
+      date: format(d.date, 'yyyy-MM-dd')
     });
   };
 
@@ -454,7 +454,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
         productType: newProductType,
         litres: newLitres,
         totalAmount: newAmt,
-        date: new Date(editForm.date).getTime() || Date.now(),
+        date: parseDateToTimestamp(editForm.date),
         ...stationPatch,
         ...(isSplit ? {
           superLitres: superL,
@@ -484,7 +484,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
   const openExportDialog = () => {
     const headers = ['Date', 'Customer', 'Station', 'Product Code', 'Product', 'Litres', 'Amount (KES)'];
     const rows = filtered.map(d => [
-      format(d.date, 'yyyy-MM-dd HH:mm'),
+      format(d.date, 'dd-MMM-yyyy'),
       customers.find(c => c.id === d.customerId)?.name || 'Unknown',
       d.stationEntries && d.stationEntries.length > 1
         ? d.stationEntries.map(e => e.stationName || 'Unassigned').join('; ')
@@ -1206,13 +1206,13 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                     <td className="modern-td">
                       {isEditing && editForm ? (
                         <input
-                          type="datetime-local"
+                          type="date"
                           value={editForm.date}
                           onChange={e => setEditForm({ ...editForm, date: e.target.value })}
                           className="w-full px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       ) : (
-                        format(d.date, 'MMM d, yyyy HH:mm')
+                        format(d.date, 'dd-MMM-yyyy')
                       )}
                     </td>
                     <td className="modern-td">

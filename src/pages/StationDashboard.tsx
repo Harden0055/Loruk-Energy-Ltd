@@ -215,7 +215,7 @@ export default function StationDashboard({
   const { invoices = [] } = useCustomerInvoices();
   const { adjustments = [] } = useAdjustments();
 
-  const [ledgerView, setLedgerView] = useState<'deliveries' | 'statement' | 'payments' | 'fleet'>('deliveries');
+  const [ledgerView, setLedgerView] = useState<'deliveries' | 'statement' | 'payments' | 'fleet'>('statement');
   const [showTrend, setShowTrend] = useState(false);
   const [search, setSearch] = useState('');
   const [productFilter, setProductFilter] = useState('all');
@@ -1299,7 +1299,7 @@ export default function StationDashboard({
 
       const currentY = await setupPdfHeader({
         doc,
-        title: isCombined ? 'ALL STATIONS STATEMENT' : 'STATION STATEMENT',
+        title: 'CUSTOMER STATEMENT',
         leftBoxLines: [
           'Loruk Energy Limited',
           isCombined ? `Scope: All ${scopeStations.length} stations` : `Station: ${stationLabel}`,
@@ -2056,7 +2056,7 @@ export default function StationDashboard({
                     : 'text-theme-text-muted hover:text-theme-text'
                 }`}
               >
-                Statement
+                Customer Statement
               </button>
               <button
                 type="button"

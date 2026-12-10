@@ -652,7 +652,7 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
                 <tr className="modern-tr"><td colSpan={selectedCustomerId === 'all' ? 7 : 6} className="px-4 py-8 text-center text-gray-500 text-base">No transactions found.</td></tr>
               ) : [...filteredEntries].reverse().map(e => (
                 <tr key={e.id} className="hover:bg-white/5 transition-colors duration-300">
-                  <td className="modern-td">{format(e.date, 'MMM d, yyyy HH:mm')}</td>
+                  <td className="modern-td">{format(e.date, 'dd-MMM-yyyy')}</td>
                   {selectedCustomerId === 'all' && <td className="modern-td"><button className="hover:underline text-[#4338CA] hover:text-indigo-300 cursor-pointer font-bold transition-colors" onClick={() => onViewCustomer?.(e.customerId)}>{e.customerName}</button></td>}
                    <td className="modern-td">
                     <span className="flex items-center gap-2">

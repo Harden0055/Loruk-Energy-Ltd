@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { format } from 'date-fns';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
 } from 'recharts';
@@ -425,7 +426,7 @@ export function FuelVisualizationTable() {
                         {formatCurrencySafe(tx.amount)}
                       </td>
                       <td className="text-xs text-gray-400 font-mono">
-                        {tx.date > 0 ? new Date(tx.date).toLocaleString() : 'Recent'}
+                        {tx.date > 0 ? format(new Date(tx.date), 'dd-MMM-yyyy') : 'Recent'}
                       </td>
                     </tr>
                   ))

@@ -538,7 +538,7 @@ export default function Dashboard({
                         <div className="text-[10px] text-gray-400 flex items-center gap-1.5 mt-0.5 font-mono">
                           <span>{tx.station}</span>
                           <span>•</span>
-                          <span>{tx.date > 0 ? format(tx.date, 'HH:mm • MMM d') : 'Recent'}</span>
+                          <span>{tx.date > 0 ? format(tx.date, 'dd MMM yyyy') : 'Recent'}</span>
                         </div>
                       </div>
                     </div>
@@ -637,7 +637,7 @@ export default function Dashboard({
                           </span>
                         </div>
                         <div className="text-[10px] text-gray-400 font-mono mt-0.5">
-                          {truck.lastStation} • {truck.lastDate > 0 ? format(truck.lastDate, 'MMM d, HH:mm') : 'No logs'}
+                          {truck.lastStation} • {truck.lastDate > 0 ? format(truck.lastDate, 'dd MMM yyyy') : 'No logs'}
                         </div>
                       </div>
                     </div>
@@ -766,7 +766,7 @@ export default function Dashboard({
                 <th className="modern-th">Litres</th>
                 <th className="modern-th">Amount</th>
                 <th className="modern-th">Processed By</th>
-                <th className="modern-th">Date & Time</th>
+                <th className="modern-th">Date</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-blue-900/40">
@@ -875,9 +875,9 @@ export default function Dashboard({
                         {tx.createdBy || 'Staff'}
                       </td>
 
-                      {/* Date & Time */}
+                      {/* Date */}
                       <td className="modern-td text-xs text-gray-400 font-mono">
-                        {tx.date > 0 ? format(tx.date, 'MMM d, yyyy HH:mm') : 'Recent'}
+                        {tx.date > 0 ? format(tx.date, 'dd MMM yyyy') : 'Recent'}
                       </td>
                     </tr>
                   );

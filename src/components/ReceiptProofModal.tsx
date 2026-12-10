@@ -128,7 +128,7 @@ export default function ReceiptProofModal({ isOpen, onClose, proof }: ReceiptPro
             {proof.date && (
               <div className="flex items-center gap-1.5 text-slate-400 font-mono">
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                <span>{format(new Date(proof.date), 'dd MMM yyyy, HH:mm')}</span>
+                <span>{format(new Date(proof.date), 'dd MMM yyyy')}</span>
               </div>
             )}
             {proof.amount !== undefined && (

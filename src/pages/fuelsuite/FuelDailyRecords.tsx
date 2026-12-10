@@ -1697,7 +1697,7 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
                             <p className="font-bold text-theme-text uppercase text-[9px] tracking-wider">Meta</p>
                             <p className="text-gray-400">Start source: {rec.startSource || 'manual'}</p>
                             <p className="text-gray-400">Recorded by: {rec.createdBy || '—'}</p>
-                            <p className="text-gray-400">Saved: {format(rec.createdAt, 'dd MMM yyyy HH:mm')}</p>
+                            <p className="text-gray-400">Saved: {format(rec.createdAt, 'dd MMM yyyy')}</p>
                           </div>
                         </div>
                         {(rec.mpesaReceived != null || rec.cashAtHand != null || rec.cashExpected != null || rec.deposited != null || rec.fuelBalanceSuper != null || rec.fuelBalanceDiesel != null) && (
@@ -1717,7 +1717,7 @@ export default function FuelDailyRecords({ initialAction, onNavigate }: FuelDail
                           <div className="pt-1.5 border-t border-white/[0.06] space-y-1">
                             <p className="font-bold text-violet-400 uppercase text-[9px] tracking-wider">Correction history</p>
                             {rec.corrections!.map((c, i) => (
-                              <p key={i} className="text-gray-400">{format(c.at, 'dd MMM yyyy HH:mm')} — {c.by}: {c.reason} ({c.changes})</p>
+                              <p key={i} className="text-gray-400">{format(c.at, 'dd MMM yyyy')} — {c.by}: {c.reason} ({c.changes})</p>
                             ))}
                           </div>
                         )}
