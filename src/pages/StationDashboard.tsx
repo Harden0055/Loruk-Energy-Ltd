@@ -6,10 +6,11 @@ import {
   useCustomerStations,
   useCustomers,
   usePayments,
-  useCustomerInvoices
+  useCustomerInvoices,
+  useAdjustments
 } from '../lib/db';
 import { useStations } from '../lib/operationsDb';
-import { CustomerStation, Delivery, CustomerInvoice, Payment, StationInfo } from '../types';
+import { Adjustment, CustomerStation, Delivery, CustomerInvoice, Payment, StationInfo } from '../types';
 import { formatCurrency, formatLitres } from '../lib/utils';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
@@ -96,14 +97,19 @@ interface PaymentRow {
   invoiceNumbers: string;
 }
 
-interface StatementRow {
+interface LedgerRow {
   id: string;
+  kind: 'opening' | 'delivery' | 'fleet' | 'payment' | 'adjustment';
   date: number;
   stationName: string;
-  details: string;
+  product: string;
   quantity: number;
-  debit: number;
-  credit: number;
+  quantityLabel?: string;
+  margin: number;
+  value: number;
+  fleet: number;
+  payment: number;
+  adjustment: number;
   balance: number;
 }
 
@@ -117,6 +123,7 @@ interface StationSummaryRow {
   fleetOtherLitres: number;
   fleetAmount: number;
   payments: number;
+  adjustments: number;
   closingBalance: number;
   profitPayable: number;
   synthetic?: boolean;
@@ -186,6 +193,10 @@ const productLabel = (product?: string) =>
 
 const dateLabel = (ts?: number) => (ts ? format(new Date(ts), 'dd-MMM-yyyy') : '—');
 
+/** Adjustment amount signed for the ledger: debit increases, credit decreases. */
+const adjustmentSigned = (a: Adjustment) =>
+  a.type === 'credit' ? -(a.amount || 0) : a.amount || 0;
+
 const filterInputClass =
   'px-3 py-2 bg-white/[0.03] border border-theme-border rounded-lg text-xs text-theme-text focus:outline-none focus:ring-1 focus:ring-emerald-500';
 
@@ -202,6 +213,7 @@ export default function StationDashboard({
   const { expenses: fleetExpenses = [] } = useFleetExpenses();
   const { payments = [] } = usePayments();
   const { invoices = [] } = useCustomerInvoices();
+  const { adjustments = [] } = useAdjustments();
 
   const [ledgerView, setLedgerView] = useState<'deliveries' | 'statement' | 'payments' | 'fleet'>('deliveries');
   const [showTrend, setShowTrend] = useState(false);
@@ -741,56 +753,136 @@ export default function StationDashboard({
       : customer.openingBalance
     : 0;
 
+  // Adjustments are recorded on the customer profile (not per station), so they
+  // belong to the whole account. Only surface them when the report covers the
+  // whole customer (combined view or a single-station customer) so they are not
+  // counted once for every station of a multi-station customer.
+  const customerAdjustments = useMemo<Adjustment[]>(
+    () =>
+      isCombined || isSingleStationScope
+        ? adjustments.filter(a => customerAliases.has(a.customerId))
+        : [],
+    [adjustments, customerAliases, isCombined, isSingleStationScope]
+  );
+
+  const periodAdjustments = useMemo(
+    () => customerAdjustments.filter(a => inRange(a.date)),
+    [customerAdjustments, dateFrom, dateTo]
+  );
+
+  const adjustmentsTotal = periodAdjustments.reduce((sum, a) => sum + adjustmentSigned(a), 0);
+
+  const openingInRange = (ts?: number) => (ts || 0) < periodStart;
+
   // Opening balance for the period: customer opening for the whole account,
   // or the station's own running balance for a multi-station customer.
   const statementOpening = useMemo(() => {
     const opening = isCombined || isSingleStationScope ? customerOpening : 0;
-    const beforeStart = (ts?: number) => (ts || 0) < periodStart;
     const deliveriesBefore = allDeliveryRows
-      .filter(r => beforeStart(r.date))
+      .filter(r => openingInRange(r.date))
       .reduce((sum, r) => sum + r.amount, 0);
     const paymentsBefore = allPaymentRows
-      .filter(p => beforeStart(p.date))
+      .filter(p => openingInRange(p.date))
       .reduce((sum, p) => sum + p.amount, 0);
-    return opening + deliveriesBefore - paymentsBefore;
-  }, [isCombined, isSingleStationScope, customerOpening, periodStart, allDeliveryRows, allPaymentRows]);
+    const adjustmentsBefore = customerAdjustments
+      .filter(a => openingInRange(a.date))
+      .reduce((sum, a) => sum + adjustmentSigned(a), 0);
+    return opening + deliveriesBefore - paymentsBefore + adjustmentsBefore;
+  }, [
+    isCombined,
+    isSingleStationScope,
+    customerOpening,
+    periodStart,
+    allDeliveryRows,
+    allPaymentRows,
+    customerAdjustments
+  ]);
 
-  const statementRows = useMemo<StatementRow[]>(() => {
+  // One chronological ledger: deliveries, fleet fuelling, payments and
+  // adjustments share the same columns, with a running closing balance.
+  const statementRows = useMemo<LedgerRow[]>(() => {
     if (!station) return [];
     const events = [
       ...periodDeliveries.map(r => ({
+        kind: 'delivery' as const,
         id: `delivery-${r.id}`,
         date: r.date,
         stationName: r.stationName,
-        details: r.product,
+        product: r.product,
         quantity: r.litres,
-        debit: r.amount,
-        credit: 0,
+        quantityLabel: r.isSplit ? r.quantityLabel : undefined,
+        margin: r.margin,
+        value: r.amount,
+        fleet: 0,
+        payment: 0,
+        adjustment: 0,
         sortOrder: 0
       })),
+      ...periodFleet.map(f => ({
+        kind: 'fleet' as const,
+        id: `fleet-${f.id}`,
+        date: f.date,
+        stationName: f.stationName,
+        product: f.product,
+        quantity: f.quantity,
+        quantityLabel: undefined,
+        margin: 0,
+        value: 0,
+        fleet: f.amount,
+        payment: 0,
+        adjustment: 0,
+        sortOrder: 1
+      })),
       ...periodPayments.map(p => ({
+        kind: 'payment' as const,
         id: `payment-${p.id}`,
         date: p.date,
         stationName: p.stationName,
-        details: p.invoiceNumbers ? `Payment · Inv ${p.invoiceNumbers}` : 'Payment received',
+        product: p.invoiceNumbers ? `Payment · Inv ${p.invoiceNumbers}` : 'Payment received',
         quantity: 0,
-        debit: 0,
-        credit: p.amount,
-        sortOrder: 1
+        quantityLabel: undefined,
+        margin: 0,
+        value: 0,
+        fleet: 0,
+        payment: p.amount,
+        adjustment: 0,
+        sortOrder: 2
+      })),
+      ...periodAdjustments.map(a => ({
+        kind: 'adjustment' as const,
+        id: `adjustment-${a.id}`,
+        date: a.date,
+        stationName: isCombined ? 'Customer account' : station.name,
+        product: a.description || (a.type === 'debit' ? 'Adjustment (debit)' : 'Adjustment (credit)'),
+        quantity: 0,
+        quantityLabel: undefined,
+        margin: 0,
+        value: 0,
+        fleet: 0,
+        payment: 0,
+        adjustment: adjustmentSigned(a),
+        sortOrder: 3
       }))
     ].sort((a, b) => a.date - b.date || a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
 
     let balance = statementOpening;
-    const running: StatementRow[] = events.map(event => {
-      balance += event.debit - event.credit;
+    const running: LedgerRow[] = events.map(event => {
+      // Fleet fuelling is an internal cost and does not change the customer's
+      // account balance; deliveries, payments and adjustments do.
+      balance += event.value + event.adjustment - event.payment;
       return {
         id: event.id,
+        kind: event.kind,
         date: event.date,
         stationName: event.stationName,
-        details: event.details,
+        product: event.product,
         quantity: event.quantity,
-        debit: event.debit,
-        credit: event.credit,
+        quantityLabel: event.quantityLabel,
+        margin: event.margin,
+        value: event.value,
+        fleet: event.fleet,
+        payment: event.payment,
+        adjustment: event.adjustment,
         balance
       };
     });
@@ -798,17 +890,30 @@ export default function StationDashboard({
     if (Math.abs(statementOpening) > 0.005) {
       running.unshift({
         id: 'opening',
+        kind: 'opening',
         date: 0,
         stationName: isCombined ? 'All stations' : station.name,
-        details: 'Opening balance',
+        product: 'Opening balance',
         quantity: 0,
-        debit: 0,
-        credit: 0,
+        quantityLabel: undefined,
+        margin: 0,
+        value: 0,
+        fleet: 0,
+        payment: 0,
+        adjustment: 0,
         balance: statementOpening
       });
     }
     return running;
-  }, [station, periodDeliveries, periodPayments, statementOpening, isCombined]);
+  }, [
+    station,
+    periodDeliveries,
+    periodFleet,
+    periodPayments,
+    periodAdjustments,
+    statementOpening,
+    isCombined
+  ]);
 
   const closingBalance =
     statementRows.length > 0 ? statementRows[statementRows.length - 1].balance : statementOpening;
@@ -832,6 +937,7 @@ export default function StationDashboard({
           fleetOtherLitres: 0,
           fleetAmount: 0,
           payments: 0,
+          adjustments: 0,
           closingBalance: 0,
           profitPayable: 0
         };
@@ -873,7 +979,7 @@ export default function StationDashboard({
 
     const rows = Array.from(map.values()).map(row => ({
       ...row,
-      closingBalance: row.deliveriesValue - row.payments,
+      closingBalance: row.deliveriesValue - row.payments + row.adjustments,
       profitPayable: row.deliveriesProfit - row.fleetAmount
     }));
 
@@ -891,7 +997,26 @@ export default function StationDashboard({
         fleetOtherLitres: 0,
         fleetAmount: 0,
         payments: 0,
+        adjustments: 0,
         closingBalance: statementOpening,
+        profitPayable: 0,
+        synthetic: true
+      });
+    }
+
+    if (Math.abs(adjustmentsTotal) > 0.005) {
+      rows.push({
+        key: 'adjustments',
+        stationName: 'Adjustments (net)',
+        deliveriesQty: 0,
+        deliveriesValue: 0,
+        deliveriesProfit: 0,
+        fleetWhiteOilLitres: 0,
+        fleetOtherLitres: 0,
+        fleetAmount: 0,
+        payments: 0,
+        adjustments: adjustmentsTotal,
+        closingBalance: adjustmentsTotal,
         profitPayable: 0,
         synthetic: true
       });
@@ -908,6 +1033,7 @@ export default function StationDashboard({
         fleetOtherLitres: 0,
         fleetAmount: 0,
         payments: unallocated,
+        adjustments: 0,
         closingBalance: -unallocated,
         profitPayable: 0,
         synthetic: true
@@ -927,6 +1053,7 @@ export default function StationDashboard({
     invoiceById,
     stationNameByKey,
     paymentsTotal,
+    adjustmentsTotal,
     statementOpening
   ]);
 
@@ -941,6 +1068,7 @@ export default function StationDashboard({
           fleetOtherLitres: sum.fleetOtherLitres + row.fleetOtherLitres,
           fleetAmount: sum.fleetAmount + row.fleetAmount,
           payments: sum.payments + row.payments,
+          adjustments: sum.adjustments + row.adjustments,
           closingBalance: sum.closingBalance + row.closingBalance,
           profitPayable: sum.profitPayable + row.profitPayable
         }),
@@ -952,6 +1080,7 @@ export default function StationDashboard({
           fleetOtherLitres: 0,
           fleetAmount: 0,
           payments: 0,
+          adjustments: 0,
           closingBalance: 0,
           profitPayable: 0
         }
@@ -985,9 +1114,10 @@ export default function StationDashboard({
       effectiveMargin: totalLitres > 0 ? totalMargin / totalLitres : marginPerLitre,
       closingBalance,
       paymentsTotal,
+      adjustmentsTotal,
       profitPayable: totalMargin - fleetTotal
     };
-  }, [periodDeliveries, periodFleet, marginPerLitre, closingBalance, paymentsTotal]);
+  }, [periodDeliveries, periodFleet, marginPerLitre, closingBalance, paymentsTotal, adjustmentsTotal]);
 
   const chartData = useMemo(() => {
     const byDay = new Map<string, { label: string; quantity: number; amount: number; ts: number }>();
@@ -1038,19 +1168,25 @@ export default function StationDashboard({
       headers = [
         'Date',
         ...(isCombined ? ['Station'] : []),
-        'Details',
-        'Quantity (Litres)',
-        'Debit (KES)',
-        'Credit (KES)',
-        'Balance (KES)'
+        'Product',
+        'Quantity',
+        'Margin (KES)',
+        'Value (KES)',
+        'Fleet Fuelling (KES)',
+        'Payment (KES)',
+        'Adjustment (KES)',
+        'Closing Balance (KES)'
       ];
       rows = statementRows.map(r => [
         r.date ? dateLabel(r.date) : 'Opening',
         ...(isCombined ? [r.stationName] : []),
-        r.details,
-        r.quantity > 0 ? r.quantity.toFixed(2) : '',
-        r.debit > 0 ? r.debit.toFixed(2) : '',
-        r.credit > 0 ? r.credit.toFixed(2) : '',
+        r.product,
+        r.quantity > 0 ? r.quantityLabel || r.quantity.toFixed(2) : '',
+        r.margin ? r.margin.toFixed(2) : '',
+        r.value ? r.value.toFixed(2) : '',
+        r.fleet ? r.fleet.toFixed(2) : '',
+        r.payment ? r.payment.toFixed(2) : '',
+        r.adjustment ? r.adjustment.toFixed(2) : '',
         r.balance.toFixed(2)
       ]);
       filename = `${stationLabel}-statement`;
@@ -1078,7 +1214,7 @@ export default function StationDashboard({
         ...(isCombined ? ['Station'] : []),
         'Product',
         'Quantity (Litres)',
-        'Profit (KES)',
+        'Margin (KES)',
         'Amount (KES)'
       ];
       rows = filteredDeliveries.map(r => [
@@ -1248,25 +1384,19 @@ export default function StationDashboard({
       drawPanelShell(panelXs[0], panelYs[0], 'Deliveries', [16, 122, 87], [240, 253, 247]);
       drawRow(panelXs[0], panelYs[0], panelYs[0] + 18, 'Total quantity delivered', fmtQty(deliveryQty));
       drawRow(panelXs[0], panelYs[0], panelYs[0] + 27, 'Total value', fmtMoney(deliveryAmount));
-      drawRow(panelXs[0], panelYs[0], panelYs[0] + 36, 'Total profit', fmtMoney(deliveryProfit));
+      drawRow(panelXs[0], panelYs[0], panelYs[0] + 36, 'Total margin', fmtMoney(deliveryProfit));
 
       drawPanelShell(panelXs[1], panelYs[0], 'Fleet Fuelling', [67, 56, 202], [245, 243, 255]);
       drawRow(panelXs[1], panelYs[0], panelYs[0] + 18, 'White oils (litres)', fmtQty(whiteOilLitres));
       drawRow(panelXs[1], panelYs[0], panelYs[0] + 27, 'Other products (litres)', fmtQty(otherLitres));
-      drawRow(panelXs[1], panelYs[0], panelYs[0] + 36, 'Total amount', fmtMoney(fleetSpend));
+      drawRow(panelXs[1], panelYs[0], panelYs[0] + 36, 'Total amount (VAT incl.)', fmtMoney(fleetSpend));
 
       drawPanelShell(panelXs[0], panelYs[1], 'Payments & Balance', [15, 118, 110], [240, 253, 250]);
-      drawRow(panelXs[0], panelYs[1], panelYs[1] + 18, 'Payments received (period)', fmtMoney(payments));
-      drawRow(panelXs[0], panelYs[1], panelYs[1] + 27, 'Closing balance', fmtMoney(closing));
-      drawRow(
-        panelXs[0],
-        panelYs[1],
-        panelYs[1] + 36,
-        'Delivery / payment records',
-        `${periodDeliveries.length} / ${periodPayments.length}`
-      );
+      drawRow(panelXs[0], panelYs[1], panelYs[1] + 18, 'Total payments received', fmtMoney(payments));
+      drawRow(panelXs[0], panelYs[1], panelYs[1] + 27, 'Adjustments (net)', fmtMoney(adjustmentsTotal));
+      drawRow(panelXs[0], panelYs[1], panelYs[1] + 36, 'Closing balance', fmtMoney(closing));
 
-      drawPanelShell(panelXs[1], panelYs[1], 'Profit Payable to Trucks', [180, 83, 9], [255, 250, 240]);
+      drawPanelShell(panelXs[1], panelYs[1], 'Margin Payable to Trucks', [180, 83, 9], [255, 250, 240]);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
       doc.setTextColor(profitPayable >= 0 ? 180 : 190, profitPayable >= 0 ? 83 : 30, profitPayable >= 0 ? 9 : 45);
@@ -1274,7 +1404,7 @@ export default function StationDashboard({
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.3);
       doc.setTextColor(110, 110, 115);
-      doc.text('Delivery profit minus fleet consumption', panelXs[1] + panelWidth / 2, panelYs[1] + 26, {
+      doc.text('Delivery margin minus fleet consumption', panelXs[1] + panelWidth / 2, panelYs[1] + 26, {
         align: 'center'
       });
       doc.setDrawColor(235, 225, 210);
@@ -1283,7 +1413,7 @@ export default function StationDashboard({
         panelXs[1],
         panelYs[1],
         panelYs[1] + 36,
-        'Delivery profit / Less fleet',
+        'Delivery margin / Less fleet',
         `${fmtNum(deliveryProfit)} / ${fmtNum(fleetSpend)}`
       );
 
@@ -1293,8 +1423,8 @@ export default function StationDashboard({
       doc.setTextColor(95, 95, 100);
       doc.text(
         isCombined
-          ? `Prepared for ${customerName}. This statement combines ${scopeStations.length} stations, all deliveries, fleet fuelling and customer payments.`
-          : `Prepared for ${customerName}. Deliveries are debits, payments are credits, and the balance runs in the final column.`,
+          ? `Prepared for ${customerName}. One ledger combines ${scopeStations.length} stations — deliveries, fleet fuelling, payments, adjustments and the running closing balance.`
+          : `Prepared for ${customerName}. Deliveries, fleet fuelling, payments and adjustments share one ledger; the balance runs in the final column.`,
         14,
         noteY,
         { maxWidth: 182 }
@@ -1307,7 +1437,7 @@ export default function StationDashboard({
         cursor = sectionTitle('STATION SUMMARY', 18);
         doc.setFontSize(7);
         doc.setTextColor(95, 95, 100);
-        doc.text('Deliveries, fleet consumption, payments and closing balance for every station.', 14, cursor);
+        doc.text('Deliveries, fleet consumption, payments, adjustments and closing balance for every station.', 14, cursor);
         cursor += 4;
 
         const summaryBody = stationSummaries.map(row => [
@@ -1317,6 +1447,7 @@ export default function StationDashboard({
           fmtNum(row.deliveriesProfit),
           fmtNum(row.fleetAmount),
           fmtNum(row.payments),
+          fmtNum(row.adjustments),
           fmtNum(row.closingBalance),
           fmtNum(row.profitPayable)
         ]);
@@ -1327,6 +1458,7 @@ export default function StationDashboard({
           fmtNum(stationSummaryTotals.deliveriesProfit),
           fmtNum(stationSummaryTotals.fleetAmount),
           fmtNum(stationSummaryTotals.payments),
+          fmtNum(stationSummaryTotals.adjustments),
           fmtNum(stationSummaryTotals.closingBalance),
           fmtNum(stationSummaryTotals.profitPayable)
         ]);
@@ -1339,15 +1471,16 @@ export default function StationDashboard({
             'Station',
             'Deliveries (L)',
             'Value (KES)',
-            'Profit (KES)',
+            'Margin (KES)',
             'Fleet (KES)',
             'Payments (KES)',
+            'Adjustments (KES)',
             'Balance (KES)',
             'Payable (KES)'
           ]],
           body: summaryBody,
-          headStyles: { ...headStyles, fontSize: 6 },
-          bodyStyles: { ...bodyStyles, fontSize: 6 },
+          headStyles: { ...headStyles, fontSize: 5.4 },
+          bodyStyles: { ...bodyStyles, fontSize: 5.6 },
           columnStyles: {
             1: { halign: 'right' },
             2: { halign: 'right' },
@@ -1355,7 +1488,8 @@ export default function StationDashboard({
             4: { halign: 'right' },
             5: { halign: 'right' },
             6: { halign: 'right' },
-            7: { halign: 'right' }
+            7: { halign: 'right' },
+            8: { halign: 'right' }
           },
           didParseCell: data => {
             if (data.section === 'body' && data.row.index === summaryBody.length - 1) {
@@ -1373,60 +1507,89 @@ export default function StationDashboard({
         cursor += 10;
       }
 
-      // ---- Customer statement: deliveries (debit) + payments (credit).
-      if (!isCombined) {
-        doc.addPage();
-        cursor = 18;
-      } else if (cursor > 235) {
+      // ---- Unified ledger: deliveries, fleet fuelling, payments and adjustments.
+      // Keep it flowing from the summary on page 1 (no forced page break), so the
+      // report reads as one document; autoTable repeats the header when it wraps.
+      if (cursor > 240) {
         doc.addPage();
         cursor = 18;
       }
 
-      cursor = sectionTitle('CUSTOMER STATEMENT', cursor);
+      cursor = sectionTitle('CUSTOMER LEDGER', cursor);
       doc.setFontSize(7);
       doc.setTextColor(95, 95, 100);
-      doc.text('Deliveries are debits, payments are credits, and the balance runs in the final column.', 14, cursor);
+      doc.text(
+        'Deliveries, fleet fuelling, payments and adjustments in one table; the closing balance runs in the final column.',
+        14,
+        cursor
+      );
       cursor += 4;
 
-      const statementHead = [
+      const ledgerHead = [
         'Date',
         ...(showStationColumn ? ['Station'] : []),
-        'Details',
+        'Product',
         'Qty (L)',
-        'Debit (KES)',
-        'Credit (KES)',
-        'Balance (KES)'
+        'Margin (KES)',
+        'Value (KES)',
+        'Fleet Fuelling (KES)',
+        'Payment (KES)',
+        'Adjustment (KES)',
+        'Closing (KES)'
       ];
-      const statementBody = statementRows.map(row => [
+      const ledgerBody = statementRows.map(row => [
         row.date ? dateLabel(row.date) : 'Opening',
         ...(showStationColumn ? [row.stationName] : []),
-        row.details,
-        row.quantity > 0 ? fmtNum(row.quantity) : '',
-        row.debit > 0 ? fmtNum(row.debit) : '',
-        row.credit > 0 ? fmtNum(row.credit) : '',
+        row.product,
+        row.quantity > 0 ? row.quantityLabel || fmtNum(row.quantity) : '',
+        row.margin ? fmtNum(row.margin) : '',
+        row.value ? fmtNum(row.value) : '',
+        row.fleet ? fmtNum(row.fleet) : '',
+        row.payment ? fmtNum(row.payment) : '',
+        row.adjustment ? `${row.adjustment > 0 ? '+' : ''}${fmtNum(row.adjustment)}` : '',
         fmtNum(row.balance)
       ]);
 
-      if (statementBody.length === 0) {
+      if (ledgerBody.length === 0) {
         doc.setFontSize(9);
         doc.setTextColor(0, 0, 0);
-        doc.text('No deliveries or payments match the current filters.', 14, cursor + 6);
+        doc.text('No ledger records match the current filters.', 14, cursor + 6);
         cursor += 12;
       } else {
+        const ledgerColumnStyles: any = showStationColumn
+          ? {
+              0: { cellWidth: 17 },
+              1: { cellWidth: 21 },
+              2: { cellWidth: 24 },
+              3: { cellWidth: 12, halign: 'right' },
+              4: { cellWidth: 14, halign: 'right' },
+              5: { cellWidth: 19, halign: 'right' },
+              6: { cellWidth: 19, halign: 'right' },
+              7: { cellWidth: 16, halign: 'right' },
+              8: { cellWidth: 16, halign: 'right' },
+              9: { cellWidth: 18, halign: 'right' }
+            }
+          : {
+              0: { cellWidth: 19 },
+              1: { cellWidth: 31 },
+              2: { cellWidth: 13, halign: 'right' },
+              3: { cellWidth: 16, halign: 'right' },
+              4: { cellWidth: 21, halign: 'right' },
+              5: { cellWidth: 21, halign: 'right' },
+              6: { cellWidth: 18, halign: 'right' },
+              7: { cellWidth: 18, halign: 'right' },
+              8: { cellWidth: 21, halign: 'right' }
+            };
+
         autoTable(doc, {
           startY: cursor,
           theme: 'grid',
           margin: tableMargin,
-          head: [statementHead],
-          body: statementBody,
-          headStyles: { ...headStyles, fontSize: 6.5 },
-          bodyStyles: { ...bodyStyles, fontSize: 6.5 },
-          columnStyles: {
-            [showStationColumn ? 3 : 2]: { halign: 'right' },
-            [showStationColumn ? 4 : 3]: { halign: 'right' },
-            [showStationColumn ? 5 : 4]: { halign: 'right' },
-            [showStationColumn ? 6 : 5]: { halign: 'right' }
-          }
+          head: [ledgerHead],
+          body: ledgerBody,
+          headStyles: { ...headStyles, fontSize: 5.8 },
+          bodyStyles: { ...bodyStyles, fontSize: 6 },
+          columnStyles: ledgerColumnStyles
         });
         cursor = (doc as any).lastAutoTable.finalY + 7;
       }
@@ -1434,49 +1597,10 @@ export default function StationDashboard({
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.setTextColor(0, 0, 0);
-      doc.text(`Payments received: ${fmtMoney(payments)}`, 14, cursor);
-      doc.text(`Closing balance: ${fmtMoney(closing)}`, 118, cursor);
+      doc.text(`Total payments: ${fmtMoney(payments)}`, 14, cursor);
+      doc.text(`Adjustments (net): ${fmtMoney(adjustmentsTotal)}`, 82, cursor);
+      doc.text(`Closing balance: ${fmtMoney(closing)}`, 148, cursor);
       cursor += 8;
-
-      // ---- Fleet fuelling detail on a clean page.
-      if (periodFleet.length > 0) {
-        doc.addPage();
-        cursor = sectionTitle('FLEET FUELLING', 18);
-        doc.setFontSize(7);
-        doc.setTextColor(95, 95, 100);
-        doc.text('Fuel consumed by company trucks at the station(s) in this report.', 14, cursor);
-        cursor += 4;
-
-        const fleetHead = [
-          'Date',
-          ...(showStationColumn ? ['Station'] : []),
-          'Truck / Vehicle',
-          'Product',
-          'Qty (L)',
-          'Amount (KES)'
-        ];
-        autoTable(doc, {
-          startY: cursor,
-          theme: 'grid',
-          margin: tableMargin,
-          head: [fleetHead],
-          body: periodFleet.map(f => [
-            dateLabel(f.date),
-            ...(showStationColumn ? [f.stationName] : []),
-            f.truck,
-            f.product,
-            fmtNum(f.quantity),
-            fmtNum(f.amount)
-          ]),
-          headStyles: { ...headStyles, fontSize: 6.5 },
-          bodyStyles: { ...bodyStyles, fontSize: 6.5 },
-          columnStyles: {
-            [showStationColumn ? 4 : 3]: { halign: 'right' },
-            [showStationColumn ? 5 : 4]: { halign: 'right' }
-          }
-        });
-        cursor = (doc as any).lastAutoTable.finalY + 10;
-      }
 
       // ---- One totals block at the bottom, never repeated per page.
       if (cursor > 232) {
@@ -1491,12 +1615,13 @@ export default function StationDashboard({
         head: [[
           'Deliveries (L)',
           'Deliveries Value',
-          'Delivery Profit',
+          'Delivery Margin',
           'Fleet (L)',
           'Fleet Amount',
           'Payments',
+          'Adjustments',
           'Closing Balance',
-          'Profit Payable'
+          'Margin Payable'
         ]],
         body: [[
           fmtNum(deliveryQty),
@@ -1505,10 +1630,11 @@ export default function StationDashboard({
           fmtNum(fleetQty),
           fmtNum(fleetSpend),
           fmtNum(payments),
+          fmtNum(adjustmentsTotal),
           fmtNum(closing),
           fmtNum(profitPayable)
         ]],
-        headStyles: { ...headStyles, fontSize: 5.8 },
+        headStyles: { ...headStyles, fontSize: 5.4 },
         bodyStyles: { ...bodyStyles, fontSize: 7.5, fontStyle: 'bold' },
         columnStyles: {
           0: { halign: 'right' },
@@ -1518,7 +1644,8 @@ export default function StationDashboard({
           4: { halign: 'right' },
           5: { halign: 'right' },
           6: { halign: 'right' },
-          7: { halign: 'right' }
+          7: { halign: 'right' },
+          8: { halign: 'right' }
         }
       });
       cursor = (doc as any).lastAutoTable.finalY + 10;
@@ -1607,8 +1734,8 @@ export default function StationDashboard({
                   {isCombined
                     ? 'Combined view'
                     : station.profitable
-                      ? 'Profit tracked'
-                      : 'Profit off'}
+                      ? 'Margin tracked'
+                      : 'Margin off'}
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-theme-text tracking-tight mt-1 truncate">
@@ -1679,12 +1806,12 @@ export default function StationDashboard({
         </div>
         <div className="glass-panel rounded-xl p-4 border border-amber-500/30 bg-amber-500/[0.03]">
           <div className="flex justify-between items-start">
-            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Delivery Profit</p>
+            <p className="text-[11px] font-extrabold text-theme-text-muted uppercase tracking-wider">Delivery Margin</p>
             <TrendingUp className="w-4 h-4 text-amber-400" />
           </div>
           <div className="mt-2 text-2xl font-black font-mono text-amber-300">{formatCurrency(totals.totalMargin)}</div>
           <p className="text-[10px] text-theme-text-muted">
-            Profit payable {formatCurrency(totals.profitPayable)}
+            Margin payable {formatCurrency(totals.profitPayable)}
           </p>
         </div>
         <div className="glass-panel rounded-xl p-4 border border-violet-500/30 bg-violet-500/[0.03]">
@@ -1718,7 +1845,7 @@ export default function StationDashboard({
             <div>
               <h3 className="text-sm font-black text-theme-text tracking-tight">Station Summary</h3>
               <p className="text-[10px] text-theme-text-muted">
-                Deliveries, fleet consumption, payments and closing balance across {scopeStations.length} stations
+                Deliveries, fleet consumption, payments, adjustments and closing balance across {scopeStations.length} stations
               </p>
             </div>
             <span className="text-[10px] font-bold text-violet-300 bg-violet-500/10 border border-violet-500/25 px-2.5 py-1 rounded-lg">
@@ -1732,9 +1859,10 @@ export default function StationDashboard({
                   <th className="modern-th">Station</th>
                   <th className="modern-th text-right">Deliveries (L)</th>
                   <th className="modern-th text-right">Value (KES)</th>
-                  <th className="modern-th text-right">Profit (KES)</th>
+                  <th className="modern-th text-right">Margin (KES)</th>
                   <th className="modern-th text-right">Fleet (KES)</th>
                   <th className="modern-th text-right">Payments (KES)</th>
+                  <th className="modern-th text-right">Adjustments (KES)</th>
                   <th className="modern-th text-right">Balance (KES)</th>
                   <th className="modern-th text-right">Payable (KES)</th>
                 </tr>
@@ -1753,6 +1881,7 @@ export default function StationDashboard({
                     <td className="modern-td text-right font-mono font-bold text-amber-300">{fmt2(row.deliveriesProfit)}</td>
                     <td className="modern-td text-right font-mono text-violet-300">{fmt2(row.fleetAmount)}</td>
                     <td className="modern-td text-right font-mono text-teal-300">{fmt2(row.payments)}</td>
+                    <td className={`modern-td text-right font-mono ${row.adjustments >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>{fmt2(row.adjustments)}</td>
                     <td className={`modern-td text-right font-mono font-bold ${row.closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
                       {fmt2(row.closingBalance)}
                     </td>
@@ -1772,6 +1901,7 @@ export default function StationDashboard({
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">{fmt2(stationSummaryTotals.deliveriesProfit)}</td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">{fmt2(stationSummaryTotals.fleetAmount)}</td>
                   <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-teal-300">{fmt2(stationSummaryTotals.payments)}</td>
+                  <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${stationSummaryTotals.adjustments >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>{fmt2(stationSummaryTotals.adjustments)}</td>
                   <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${stationSummaryTotals.closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
                     {fmt2(stationSummaryTotals.closingBalance)}
                   </td>
@@ -1893,7 +2023,7 @@ export default function StationDashboard({
                 : ledgerView === 'payments'
                   ? `${filteredPayments.length} payment${filteredPayments.length === 1 ? '' : 's'}`
                   : ledgerView === 'statement'
-                    ? `${statementRows.length} ledger line${statementRows.length === 1 ? '' : 's'} · deliveries + payments`
+                    ? `${statementRows.length} ledger line${statementRows.length === 1 ? '' : 's'} - deliveries + fleet + payments + adjustments`
                     : `${filteredDeliveries.length} delivery record${filteredDeliveries.length === 1 ? '' : 's'}`}
             </p>
           </div>
@@ -1996,7 +2126,7 @@ export default function StationDashboard({
                   <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">
                     Quantity (Litres)
                   </th>
-                  <th className="modern-th text-right">Profit (KES)</th>
+                  <th className="modern-th text-right">Margin (KES)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
               </thead>
@@ -2073,18 +2203,21 @@ export default function StationDashboard({
                 <tr className="modern-tr">
                   <th className="modern-th">Date</th>
                   {isCombined && <th className="modern-th">Station</th>}
-                  <th className="modern-th">Details</th>
+                  <th className="modern-th">Product</th>
                   <th className="modern-th text-right">Qty (L)</th>
-                  <th className="modern-th text-right">Debit (KES)</th>
-                  <th className="modern-th text-right">Credit (KES)</th>
-                  <th className="modern-th text-right">Balance (KES)</th>
+                  <th className="modern-th text-right">Margin (KES)</th>
+                  <th className="modern-th text-right">Value (KES)</th>
+                  <th className="modern-th text-right">Fleet Fuelling (KES)</th>
+                  <th className="modern-th text-right">Payment (KES)</th>
+                  <th className="modern-th text-right">Adjustment (KES)</th>
+                  <th className="modern-th text-right">Closing (KES)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {statementRows.length === 0 ? (
                   <tr>
-                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
-                      No deliveries or payments for this filter
+                    <td colSpan={isCombined ? 10 : 9} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                      No deliveries, fleet fuelling, payments or adjustments for this filter
                     </td>
                   </tr>
                 ) : (
@@ -2092,7 +2225,7 @@ export default function StationDashboard({
                     <tr
                       key={row.id}
                       className={`transition-colors ${
-                        row.id === 'opening' ? 'bg-white/[0.02]' : 'hover:bg-white/[0.03]'
+                        row.kind === 'opening' ? 'bg-white/[0.02]' : 'hover:bg-white/[0.03]'
                       }`}
                     >
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
@@ -2101,17 +2234,26 @@ export default function StationDashboard({
                       {isCombined && (
                         <td className="modern-td text-xs text-theme-text whitespace-nowrap">{row.stationName}</td>
                       )}
-                      <td className={`modern-td text-xs ${row.credit > 0 ? 'text-teal-300' : 'text-theme-text'}`}>
-                        {row.details}
-                      </td>
+                      <td className="modern-td text-xs text-theme-text">{row.product}</td>
                       <td className="modern-td text-right font-mono text-theme-text">
-                        {row.quantity > 0 ? row.quantity.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—'}
+                        {row.quantity > 0 ? row.quantityLabel || row.quantity.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className="modern-td text-right font-mono text-amber-300">
+                        {row.margin ? row.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
                       </td>
                       <td className="modern-td text-right font-mono text-indigo-300">
-                        {row.debit > 0 ? row.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                        {row.value ? row.value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className="modern-td text-right font-mono text-violet-300">
+                        {row.fleet ? row.fleet.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
                       </td>
                       <td className="modern-td text-right font-mono text-teal-300">
-                        {row.credit > 0 ? row.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                        {row.payment ? row.payment.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
+                      </td>
+                      <td className={`modern-td text-right font-mono ${row.adjustment > 0 ? 'text-emerald-300' : row.adjustment < 0 ? 'text-red-400' : 'text-theme-text'}`}>
+                        {row.adjustment
+                          ? `${row.adjustment > 0 ? '+' : ''}${row.adjustment.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : '—'}
                       </td>
                       <td className={`modern-td text-right font-mono font-bold ${row.balance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
                         {row.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2127,14 +2269,25 @@ export default function StationDashboard({
                       colSpan={isCombined ? 3 : 2}
                       className="px-4 sm:px-6 py-3 text-[10px] font-mono uppercase tracking-wider text-theme-text-muted"
                     >
-                      Closing
+                      Totals
                     </td>
-                    <td className="px-4 sm:px-6 py-3" />
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
+                      {periodDeliveries.reduce((s, r) => s + r.litres, 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">
+                      {totals.totalMargin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-indigo-300">
-                      {periodDeliveries.reduce((s, r) => s + r.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {totals.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
+                      {totals.fleetTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-teal-300">
                       {paymentsTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </td>
+                    <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${adjustmentsTotal >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>
+                      {adjustmentsTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className={`px-4 sm:px-6 py-3 text-right font-mono font-bold ${closingBalance >= 0 ? 'text-teal-300' : 'text-red-400'}`}>
                       {closingBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
