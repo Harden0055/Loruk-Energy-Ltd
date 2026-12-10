@@ -1,16 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Download, FileText, FileSpreadsheet } from 'lucide-react';
+
+export type ExportOrientation = 'portrait' | 'landscape';
 
 export interface ExportFormatDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  onExport: (format: 'pdf' | 'xls' | 'csv') => void;
+  onExport: (format: 'pdf' | 'xls' | 'csv', orientation?: ExportOrientation) => void;
   title?: string;
   filename?: string;
+  /** Show the A4 orientation selector for PDF exports. */
+  showOrientation?: boolean;
+  defaultOrientation?: ExportOrientation;
 }
 
-export function ExportFormatDialog({ isOpen, onClose, onExport, title = 'Export Report', filename }: ExportFormatDialogProps) {
+export function ExportFormatDialog({
+  isOpen,
+  onClose,
+  onExport,
+  title = 'Export Report',
+  filename,
+  showOrientation = false,
+  defaultOrientation = 'portrait'
+}: ExportFormatDialogProps) {
   const [selectedFormat, setSelectedFormat] = useState<'pdf' | 'xls' | 'csv'>('pdf');
+  const [orientation, setOrientation] = useState<ExportOrientation>(defaultOrientation);
+
+  // Reset the choice each time the dialog is opened so every export starts
+  // from the report's recommended defaults.
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedFormat('pdf');
+    setOrientation(defaultOrientation);
+  }, [isOpen, defaultOrientation]);
 
   if (!isOpen) return null;
 
@@ -42,7 +64,10 @@ export function ExportFormatDialog({ isOpen, onClose, onExport, title = 'Export 
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={onClose}>
       <div className="glass-panel rounded-2xl overflow-hidden border border-theme-border shadow-2xl w-full max-w-md animate-in fade-in zoom-in duration-200" onClick={(e) => e.stopPropagation()}>
         <div className="flex justify-between items-center px-6 py-4 border-b border-gray-150 dark:border-blue-950 bg-gray-50/50 dark:bg-white/5">
-          <h3 className="font-bold text-lg text-gray-900 dark:text-white">{title}</h3>
+          <div>
+            <h3 className="font-bold text-lg text-gray-900 dark:text-white">{title}</h3>
+            {filename && <p className="text-[11px] text-gray-500 dark:text-gray-400 font-mono truncate">{filename}</p>}
+          </div>
           <button onClick={onClose} className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-white/10 rounded-lg transition-colors cursor-pointer">
             <X className="w-5 h-5" />
           </button>
@@ -82,6 +107,34 @@ export function ExportFormatDialog({ isOpen, onClose, onExport, title = 'Export 
             </div>
           </div>
 
+          {showOrientation && selectedFormat === 'pdf' && (
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">A4 Page Orientation</label>
+              <div className="grid grid-cols-2 gap-3">
+                {(['portrait', 'landscape'] as const).map(option => {
+                  const isSelected = orientation === option;
+                  return (
+                    <button
+                      key={option}
+                      onClick={() => setOrientation(option)}
+                      className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-indigo-500/10 border-indigo-500/40 text-indigo-400'
+                          : 'border-gray-200 dark:border-blue-900/30 text-gray-500 dark:text-gray-400 hover:border-indigo-500/40'
+                      }`}
+                    >
+                      <span className={`border-2 rounded-sm ${option === 'portrait' ? 'w-3.5 h-5' : 'w-5 h-3.5'} ${isSelected ? 'border-indigo-400' : 'border-gray-400'}`} />
+                      {option === 'portrait' ? 'Portrait' : 'Landscape (wide)'}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-gray-400 dark:text-gray-500">
+                Use landscape when the report has many rows or columns.
+              </p>
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-4 border-t border-theme-border">
             <button
               onClick={onClose}
@@ -90,7 +143,7 @@ export function ExportFormatDialog({ isOpen, onClose, onExport, title = 'Export 
               Cancel
             </button>
             <button
-              onClick={() => { onExport(selectedFormat); onClose(); }}
+              onClick={() => { onExport(selectedFormat, orientation); onClose(); }}
               className={`px-4 py-2 font-semibold rounded-lg transition-colors shadow-lg flex items-center justify-center gap-2 min-w-[100px] ${formatConfig[selectedFormat].solid}`}>
               <Download className="w-4 h-4" />
               Export as {selectedFormat.toUpperCase()}

@@ -1,8 +1,8 @@
 import jsPDF from 'jspdf';
-import { format } from 'date-fns';
 import { getLogoDataUrl } from './logo';
 import { CustomerInvoice, DeliveryNote, PaymentAccount } from '../types';
 import { defaultPaymentAccount, formatDeliveryNoteNumber, formatInvoiceNumber } from './documents';
+import { formatReportDate } from './utils';
 
 const BLUE: [number, number, number] = [53, 97, 159];
 const ORANGE: [number, number, number] = [226, 100, 70];
@@ -29,7 +29,7 @@ const formatRate = (value: number) =>
 
 const formatPdfDate = (value: number) => {
   const date = value ? new Date(value) : new Date();
-  return format(date, 'dd/MM/yyyy');
+  return formatReportDate(date);
 };
 
 const safeFileName = (value: string) =>

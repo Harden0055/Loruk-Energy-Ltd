@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
-import { formatCurrency, formatLitres, parseDateToTimestamp } from '../lib/utils';
+import { formatCurrency, formatLitres, parseDateToTimestamp, formatReportDate } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { Search, Plus, Trash2, AlertTriangle, X, Edit2, CheckCircle2, Check, SlidersHorizontal, RotateCcw, Fuel, Coins, Flame, Download, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { format } from 'date-fns';
@@ -484,7 +484,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
   const openExportDialog = () => {
     const headers = ['Date', 'Customer', 'Station', 'Product Code', 'Product', 'Litres', 'Amount (KES)'];
     const rows = filtered.map(d => [
-      format(d.date, 'dd-MMM-yyyy'),
+      formatReportDate(d.date),
       customers.find(c => c.id === d.customerId)?.name || 'Unknown',
       d.stationEntries && d.stationEntries.length > 1
         ? d.stationEntries.map(e => e.stationName || 'Unassigned').join('; ')
@@ -1212,7 +1212,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                           className="w-full px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-sm text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       ) : (
-                        format(d.date, 'dd-MMM-yyyy')
+                        formatReportDate(d.date)
                       )}
                     </td>
                     <td className="modern-td">

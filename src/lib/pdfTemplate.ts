@@ -10,9 +10,21 @@ interface PdfHeaderOptions {
 }
 
 export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }: PdfHeaderOptions): Promise<number> => {
-  // 1. Title Block (Grey Slanted Banner) - modified slightly for responsiveness
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 14;
+  const contentWidth = pageWidth - margin * 2;
+
+  // 1. Title Block (Grey Slanted Banner) - scales with portrait or landscape A4
+  const titleWidth = contentWidth * 0.637;
   doc.setFillColor(230, 230, 235);
-  doc.lines([[116, 0], [-10, 20], [-106, 0], [0, -20]], 14, 10, [1, 1], 'F', true);
+  doc.lines(
+    [[titleWidth, 0], [-10, 20], [-(titleWidth - 10), 0], [0, -20]],
+    margin,
+    10,
+    [1, 1],
+    'F',
+    true
+  );
   doc.setFontSize(16);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(0, 0, 0);
@@ -21,7 +33,7 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
   // 2. Logo
   try {
     const logoData = await getLogoDataUrl();
-    doc.addImage(logoData, 'PNG', 150, 5, 40, 40); 
+    doc.addImage(logoData, 'PNG', pageWidth - margin - 40, 5, 40, 40);
   } catch (err) {
     console.warn('Failed to load logo:', err);
   }
@@ -29,32 +41,35 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
   // 3. Info Boxes - Moved down to start at Y=50 so Logo (ending at Y=45) is clear
   doc.setDrawColor(180, 180, 180);
   doc.setLineWidth(0.5);
-  
+
   const boxY = 50;
   const boxHeight = 45;
   const hasRightBox = rightBoxLines.length > 0;
-  
+
   // Left Box (full width when there is no right-hand summary box)
-  doc.roundedRect(14, boxY, hasRightBox ? 90 : 182, boxHeight, 3, 3);
+  const leftWidth = hasRightBox ? contentWidth * 0.4945 : contentWidth;
+  doc.roundedRect(margin, boxY, leftWidth, boxHeight, 3, 3);
   let leftLineY = boxY + 8;
-  
-  leftBoxLines.forEach((line, index) => {
+
+  leftBoxLines.forEach((line) => {
     doc.setFontSize(10);
     doc.setFont("helvetica", "normal");
-    doc.text(line, 18, leftLineY);
+    doc.text(line, margin + 4, leftLineY);
     leftLineY += 7;
   });
 
   // Right Box
   if (hasRightBox) {
-    doc.roundedRect(110, boxY, 86, boxHeight, 3, 3);
+    const rightWidth = contentWidth * 0.4725;
+    const rightX = margin + contentWidth - rightWidth;
+    doc.roundedRect(rightX, boxY, rightWidth, boxHeight, 3, 3);
     let rightLineY = boxY + 10;
-    
+
     rightBoxLines.forEach(line => {
       doc.setFontSize(11);
       doc.setFont("helvetica", "normal");
-      doc.text(line.label, 114, rightLineY);
-      doc.text(line.value, 145, rightLineY);
+      doc.text(line.label, rightX + 4, rightLineY);
+      doc.text(line.value, rightX + 35, rightLineY);
       rightLineY += 8;
     });
   }
@@ -141,22 +156,35 @@ export const addPdfStamp = (doc: jsPDF, cx: number, cy: number, date: Date) => {
 };
 
 export const addPdfFooter = (doc: jsPDF, finalY: number, station?: string, poBox?: string) => {
-  // We need enough space for Stamp (45) + Footer (22) = ~67
-  if (finalY > 225) {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const contentWidth = pageWidth - 28;
+
+  // Stamp (45) + footer banner (22) + spacing need ~75mm, so start a fresh
+  // page when the table ends too close to the bottom edge.
+  if (finalY + 75 > pageHeight) {
     doc.addPage();
     finalY = 20;
   }
   
   // Draw Stamp
-  const stampCx = 150; // shift to right side
+  const stampCx = pageWidth - 60; // keep to the right side on both orientations
   const stampCy = finalY + 25;
   addPdfStamp(doc, stampCx, stampCy, new Date());
   
   finalY = stampCy + 28; // set finalY for the footer banner below the stamp
   
+  const bannerWidth = contentWidth * 0.77;
   doc.setFillColor(245, 245, 245);
-  doc.lines([[140, 0], [-10, 20], [-130, 0], [0, -20]], 14, finalY, [1, 1], 'F', true);
-  doc.rect(14, finalY, 182, 22, 'F');
+  doc.lines(
+    [[bannerWidth, 0], [-10, 20], [-(bannerWidth - 10), 0], [0, -20]],
+    14,
+    finalY,
+    [1, 1],
+    'F',
+    true
+  );
+  doc.rect(14, finalY, contentWidth, 22, 'F');
   
   doc.setFontSize(8);
   doc.setFont("helvetica", "normal");
@@ -164,7 +192,7 @@ export const addPdfFooter = (doc: jsPDF, finalY: number, station?: string, poBox
   const disclaimer = "This statement is assumed correct and accurate unless notice of disagreement accompanied by reconciliation.";
   
   // @ts-ignore
-  const disclaimerLines = doc.splitTextToSize(disclaimer, 175);
+  const disclaimerLines = doc.splitTextToSize(disclaimer, contentWidth - 7);
   doc.text(disclaimerLines, 18, finalY + 7);
 
   // Station and PO Box info

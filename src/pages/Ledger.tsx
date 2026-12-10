@@ -9,7 +9,7 @@ import {
   deleteAdjustment, 
   updateCustomer 
 } from '../lib/db';
-import { formatCurrency } from '../lib/utils';
+import { formatCurrency, formatReportDate } from '../lib/utils';
 import { format } from 'date-fns';
 import { useAuth } from '../lib/auth';
 import { Search, Filter, Download, Wallet, Trash2, AlertTriangle, Truck, Coins, ArrowUp, ArrowDown } from 'lucide-react';
@@ -289,7 +289,7 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
     const entriesList = [...filteredEntries];
     const rows = entriesList.map(e => {
       const row = [
-        format(e.date, 'MM/dd/yyyy'),
+        formatReportDate(e.date),
         e.note,
         e.debit > 0 ? formatCurrency(e.debit) : '-',
         e.credit > 0 ? formatCurrency(e.credit) : '-',
@@ -372,7 +372,7 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
     if (selectedCustomerId === 'all') headRow.splice(1, 0, 'Customer');
     const rows = filteredEntries.map(e => {
       const row = [
-        format(e.date, 'yyyy-MM-dd'),
+        formatReportDate(e.date),
         e.note,
         e.debit > 0 ? e.debit.toFixed(2) : '',
         e.credit > 0 ? e.credit.toFixed(2) : '',
@@ -652,7 +652,7 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
                 <tr className="modern-tr"><td colSpan={selectedCustomerId === 'all' ? 7 : 6} className="px-4 py-8 text-center text-gray-500 text-base">No transactions found.</td></tr>
               ) : [...filteredEntries].reverse().map(e => (
                 <tr key={e.id} className="hover:bg-white/5 transition-colors duration-300">
-                  <td className="modern-td">{format(e.date, 'dd-MMM-yyyy')}</td>
+                  <td className="modern-td">{formatReportDate(e.date)}</td>
                   {selectedCustomerId === 'all' && <td className="modern-td"><button className="hover:underline text-[#4338CA] hover:text-indigo-300 cursor-pointer font-bold transition-colors" onClick={() => onViewCustomer?.(e.customerId)}>{e.customerName}</button></td>}
                    <td className="modern-td">
                     <span className="flex items-center gap-2">

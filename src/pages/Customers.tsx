@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useCustomers, createCustomer, deleteCustomer, updateCustomer, createAdjustment, useDeliveries, usePayments, useAdjustments, recalculateCustomerBalance, useCustomerStations, createCustomerStation, updateCustomerStation, deleteCustomerStation } from '../lib/db';
-import { formatCurrency, parseDateToTimestamp } from '../lib/utils';
+import { formatCurrency, parseDateToTimestamp, formatReportDate } from '../lib/utils';
 import { Search, Plus, Trash2, Pencil, AlertTriangle, X, ArrowUpDown, Eye, Truck, Download, RefreshCw, Check, MapPin, Users, Fuel, Coins, TrendingUp, Scale, FileText, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { Customer, CustomerStation } from '../types';
 import { stationNameMatches } from '../lib/stationSeed';
@@ -503,7 +503,7 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
           'Loruk Energy Limited',
           'T/A Sales & Distribution',
           'P.O BOX 342',
-          `Period: ${rangeStart ? format(rangeStart, 'dd/MM/yyyy') : 'Beginning'} - ${rangeEnd ? format(rangeEnd, 'dd/MM/yyyy') : 'Latest'}`,
+          `Period: ${rangeStart ? formatReportDate(rangeStart) : 'Beginning'} - ${rangeEnd ? formatReportDate(rangeEnd) : 'Latest'}`,
           `Customers: ${customers.length}`
         ],
         rightBoxLines: [

@@ -760,7 +760,7 @@ export default function Dashboard({
             <thead>
               <tr className="modern-tr">
                 <th className="modern-th">Type</th>
-                <th className="modern-th">Party / Vehicle</th>
+                <th className="modern-th">Party / Truck</th>
                 <th className="modern-th">Details</th>
                 <th className="modern-th">Station</th>
                 <th className="modern-th">Litres</th>
@@ -807,7 +807,7 @@ export default function Dashboard({
                         </div>
                       </td>
 
-                      {/* Party / Vehicle */}
+                      {/* Party / Truck */}
                       <td className="modern-td">
                         {tx.isCustomer ? (
                           <button

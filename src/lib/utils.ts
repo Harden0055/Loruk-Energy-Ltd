@@ -21,6 +21,76 @@ export function formatLitres(litres: number) {
   }).format(clean);
 }
 
+/**
+ * Human-readable report date: "Aug 4, 2026". Reports are date-only — the
+ * stored timestamp is never changed, only how it is displayed.
+ */
+export function formatReportDate(input: number | Date | undefined | null): string {
+  if (input === undefined || input === null) return '';
+  const d = input instanceof Date ? input : new Date(input);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/** Sequential payment receipt reference, e.g. PAY-0001. */
+export const formatPaymentReference = (n: number) =>
+  `PAY-${String(Math.max(1, Math.floor(n))).padStart(4, '0')}`;
+
+/**
+ * Next receipt reference for a newly recorded payment. Historical payments
+ * have no stored reference, so the count of existing payments is used to keep
+ * new references ahead of the derived historical sequence.
+ */
+export function nextPaymentReference(payments: Array<{ referenceNumber?: string }>): string {
+  const used = new Set<number>();
+  let highest = 0;
+  payments.forEach(p => {
+    const match = /PAY-(\d+)/i.exec(p.referenceNumber || '');
+    if (match) {
+      const n = parseInt(match[1], 10);
+      used.add(n);
+      highest = Math.max(highest, n);
+    }
+  });
+  let next = Math.max(highest, payments.length) + 1;
+  while (used.has(next)) next += 1;
+  return formatPaymentReference(next);
+}
+
+/**
+ * Deterministically map every payment to a reference. Stored references are
+ * honoured; older payments are numbered in date order without colliding with
+ * the stored ones.
+ */
+export function buildPaymentReferences(
+  payments: Array<{ id: string; date: number; createdAt?: number; referenceNumber?: string }>
+): Map<string, string> {
+  const ordered = [...payments].sort(
+    (a, b) =>
+      (a.date || 0) - (b.date || 0) ||
+      (a.createdAt || 0) - (b.createdAt || 0) ||
+      String(a.id).localeCompare(String(b.id))
+  );
+  const used = new Set<number>();
+  ordered.forEach(p => {
+    const match = /PAY-(\d+)/i.exec(p.referenceNumber || '');
+    if (match) used.add(parseInt(match[1], 10));
+  });
+
+  const references = new Map<string, string>();
+  let next = 1;
+  ordered.forEach(p => {
+    if (p.referenceNumber) {
+      references.set(p.id, p.referenceNumber);
+      return;
+    }
+    while (used.has(next)) next += 1;
+    references.set(p.id, formatPaymentReference(next));
+    used.add(next);
+  });
+  return references;
+}
+
 export function getStationColor(station: string) {
   switch (station) {
     case 'Loruk - Junction': return 'bg-cyan-100 dark:bg-cyan-900/30 text-cyan-800 dark:text-cyan-400';

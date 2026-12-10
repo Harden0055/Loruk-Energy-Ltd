@@ -4,6 +4,8 @@ import {
   useDeliveries,
   usePayments,
   useAdjustments,
+  useCustomerInvoices,
+  useFleetExpenses,
   createDelivery,
   createPayment,
   createAdjustment,
@@ -21,11 +23,12 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment } from '../types';
-import { formatCurrency, formatLitres, parseDateToTimestamp, formatDateToInput, parseCleanNumber } from '../lib/utils';
+import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { format } from 'date-fns';
 import { 
   ChevronLeft, 
+  ChevronDown,
   Truck, 
   DollarSign, 
   ArrowUpDown, 
@@ -90,6 +93,59 @@ const debitCreditOf = (val: number) => ({
   credit: val < 0 ? Math.abs(val) : 0
 });
 
+type CustomerReportKind = 'debits-credits' | 'deliveries' | 'complete';
+type ReportOrientation = 'portrait' | 'landscape';
+
+interface CustomerReportRow {
+  id: string;
+  date: number;
+  documentNo: string;
+  description: string;
+  product: string;
+  quantity: number | null;
+  value: number;
+  debit: number;
+  credit: number;
+  balance: number | null;
+  kind: 'opening' | 'delivery' | 'payment' | 'adjustment' | 'fleet';
+}
+
+interface CustomerReportTotals {
+  deliveriesQty: number;
+  deliveriesValue: number;
+  margin: number;
+  payments: number;
+  debits: number;
+  credits: number;
+  fleetQty: number;
+  fleetValue: number;
+  closing: number;
+}
+
+const REPORT_TITLES: Record<CustomerReportKind, string> = {
+  'debits-credits': 'CUSTOMER DEBITS & CREDITS',
+  deliveries: 'CUSTOMER DELIVERIES & FLEET',
+  complete: 'CUSTOMER STATEMENT'
+};
+
+const REPORT_FILE_PREFIX: Record<CustomerReportKind, string> = {
+  'debits-credits': 'Debits_Credits',
+  deliveries: 'Deliveries_Fleet',
+  complete: 'Customer_Statement'
+};
+
+const reportMoney = (value: number) =>
+  value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const reportQty = (value: number) =>
+  value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const cleanProductLabel = (product?: string) =>
+  (product || '—')
+    .replace(/\s*\bsplit\b\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || '—';
+
 interface CustomerDashboardProps {
   customerId: string;
   onBack: () => void;
@@ -104,10 +160,15 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const { adjustments } = useAdjustments();
   const { invoices } = useDailyInvoices();
   const { payments: invoicePaymentsList } = useInvoicePayments();
+  const { invoices: customerInvoices } = useCustomerInvoices();
+  const { expenses: fleetExpenses } = useFleetExpenses();
   const { data: products } = useProducts();
   const { stations: allStations } = useStations();
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
+  const [reportMenuOpen, setReportMenuOpen] = useState(false);
+  const [exportReportKind, setExportReportKind] = useState<CustomerReportKind>('complete');
+  const [exportOrientation, setExportOrientation] = useState<ReportOrientation>('landscape');
 
   const uniqueProducts = useMemo(() => {
     return Object.values(
@@ -379,6 +440,54 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     () => allCustomerStations.filter(s => s.customerId === customerId),
     [allCustomerStations, customerId]
   );
+
+  // Invoice number for every delivery (the report's document number).
+  const invoiceNumberByDelivery = useMemo(() => {
+    const map = new Map<string, string>();
+    (customerInvoices || []).forEach(inv => {
+      if (inv.deliveryId && inv.invoiceNumber) map.set(inv.deliveryId, String(inv.invoiceNumber));
+    });
+    return map;
+  }, [customerInvoices]);
+
+  // Deterministic receipt references for historical payments; newly recorded
+  // payments also store this reference when they are created.
+  const paymentReferenceById = useMemo(
+    () => buildPaymentReferences(customerPayments),
+    [customerPayments]
+  );
+
+  // Credit memo / debit memo numbers, numbered per type in date order.
+  const memoNumberByAdjustment = useMemo(() => {
+    const ordered = [...customerAdjustments].sort(
+      (a, b) =>
+        (a.date || 0) - (b.date || 0) ||
+        (a.createdAt || 0) - (b.createdAt || 0) ||
+        String(a.id).localeCompare(String(b.id))
+    );
+    const counts = { credit: 0, debit: 0 };
+    const map = new Map<string, string>();
+    ordered.forEach(a => {
+      if (a.type === 'credit') {
+        counts.credit += 1;
+        map.set(a.id, `CM-${String(counts.credit).padStart(4, '0')}`);
+      } else {
+        counts.debit += 1;
+        map.set(a.id, `DM-${String(counts.debit).padStart(4, '0')}`);
+      }
+    });
+    return map;
+  }, [customerAdjustments]);
+
+  // Fleet fuelling recorded at any of this customer's stations. Fleet spend is
+  // an internal cost and never changes the customer's account balance.
+  const customerFleetExpenses = useMemo(() => {
+    const stationNames = customerStations.map(s => s.name).filter(Boolean);
+    if (stationNames.length === 0) return [];
+    return (fleetExpenses || []).filter(f =>
+      stationNames.some(name => stationNameMatches(f.station, name))
+    );
+  }, [fleetExpenses, customerStations]);
 
   // Profit (margin) date-range filter for the green profit card
   const [profitStartDate, setProfitStartDate] = useState('');
@@ -804,107 +913,342 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return data.slice(-12); // Limit to last 12 history points for readability
   }, [customerDeliveries, customerPayments, customerAdjustments, customer]);
 
-  // PDF Export statement
-  const handleExportStatement = async () => {
+  /**
+   * Build every customer report from one chronological pass. The three reports
+   * differ only in which row kinds they show, so sharing the drafts and the
+   * running balance keeps their totals consistent and avoids sorting the same
+   * records three times. Memoised: this only recomputes when the records or the
+   * selected period change, not on every render or export click.
+   */
+  const customerReports = useMemo<
+    Record<CustomerReportKind, { rows: CustomerReportRow[]; totals: CustomerReportTotals }>
+  >(() => {
+    const startMs = startDate ? parseDateToTimestamp(startDate) - 43200000 : -Infinity;
+    const endMs = endDate ? parseDateToTimestamp(endDate) + 43200000 : Infinity;
+    const inRange = (ts: number) => ts >= startMs && ts <= endMs;
+
+    const openingBase = customer?.openingBalance
+      ? (customer.openingBalanceType === 'advance' ? -customer.openingBalance : customer.openingBalance)
+      : 0;
+
+    // With a start date selected, the opening row is the balance brought
+    // forward into the period so the closing balance still reconciles.
+    let opening = openingBase;
+    if (startMs !== -Infinity) {
+      opening += customerDeliveries
+        .filter(d => (d.date || 0) < startMs)
+        .reduce((sum, d) => sum + (d.totalAmount || 0), 0);
+      opening -= customerPayments
+        .filter(p => (p.date || 0) < startMs)
+        .reduce((sum, p) => sum + (p.amount || 0), 0);
+      opening += customerAdjustments
+        .filter(a => (a.date || 0) < startMs)
+        .reduce((sum, a) => sum + (a.type === 'debit' ? (a.amount || 0) : -(a.amount || 0)), 0);
+    }
+    opening = Math.round(opening * 100) / 100;
+
+    type Draft = Omit<CustomerReportRow, 'balance'> & { createdAt: number; sortOrder: number };
+    const drafts: Draft[] = [];
+    const rangeDeliveries: Delivery[] = [];
+    const rangePayments: Payment[] = [];
+
+    customerDeliveries.forEach(d => {
+      if (!inRange(d.date || 0)) return;
+      rangeDeliveries.push(d);
+      const amount = d.totalAmount || 0;
+      const invoiceNo = invoiceNumberByDelivery.get(d.id);
+      drafts.push({
+        id: `delivery-${d.id}`,
+        date: d.date || 0,
+        createdAt: d.createdAt || 0,
+        sortOrder: 1,
+        documentNo: invoiceNo ? `INV-${invoiceNo}` : '—',
+        description: 'Invoice',
+        product: cleanProductLabel(d.productType),
+        quantity: d.litres || 0,
+        value: amount,
+        debit: amount,
+        credit: 0,
+        kind: 'delivery'
+      });
+    });
+
+    customerPayments.forEach(p => {
+      if (!inRange(p.date || 0)) return;
+      rangePayments.push(p);
+      const amount = p.amount || 0;
+      drafts.push({
+        id: `payment-${p.id}`,
+        date: p.date || 0,
+        createdAt: p.createdAt || 0,
+        sortOrder: 4,
+        documentNo: paymentReferenceById.get(p.id) || '—',
+        description: 'Receipt',
+        product: '—',
+        quantity: null,
+        value: -amount,
+        debit: 0,
+        credit: amount,
+        kind: 'payment'
+      });
+    });
+
+    customerAdjustments.forEach(a => {
+      if (!inRange(a.date || 0)) return;
+      const amount = a.amount || 0;
+      const isDebit = a.type === 'debit';
+      drafts.push({
+        id: `adjustment-${a.id}`,
+        date: a.date || 0,
+        createdAt: a.createdAt || 0,
+        sortOrder: isDebit ? 3 : 4,
+        documentNo: memoNumberByAdjustment.get(a.id) || '—',
+        description: isDebit ? 'Debit Memo' : 'Credit Memo',
+        product: '—',
+        quantity: null,
+        value: isDebit ? amount : -amount,
+        debit: isDebit ? amount : 0,
+        credit: isDebit ? 0 : amount,
+        kind: 'adjustment'
+      });
+    });
+
+    customerFleetExpenses.forEach(f => {
+      if (!inRange(f.date || 0)) return;
+      drafts.push({
+        id: `fleet-${f.id}`,
+        date: f.date || 0,
+        createdAt: 0,
+        sortOrder: 2,
+        documentNo: f.carRegistration || '—',
+        description: 'Fleet Fuelling',
+        product: cleanProductLabel(f.product),
+        quantity: f.litres || 0,
+        value: f.amount || 0,
+        debit: 0,
+        credit: 0,
+        kind: 'fleet'
+      });
+    });
+
+    drafts.sort(
+      (a, b) =>
+        a.date - b.date ||
+        a.sortOrder - b.sortOrder ||
+        a.createdAt - b.createdAt ||
+        a.id.localeCompare(b.id)
+    );
+
+    const toRow = (draft: Draft, balance: number | null): CustomerReportRow => ({
+      id: draft.id,
+      date: draft.date,
+      documentNo: draft.documentNo,
+      description: draft.description,
+      product: draft.product,
+      quantity: draft.quantity,
+      value: draft.value,
+      debit: draft.debit,
+      credit: draft.credit,
+      balance,
+      kind: draft.kind
+    });
+
+    const openingDate = startMs !== -Infinity
+      ? startMs
+      : (customer?.createdAt || (drafts[0]?.date ? drafts[0].date - 86400000 : Date.now()));
+    const openingRow: CustomerReportRow | null = Math.abs(opening) > 0.005
+      ? {
+          id: 'opening',
+          date: openingDate,
+          documentNo: '—',
+          description: 'Opening Balance',
+          product: '—',
+          quantity: null,
+          value: opening,
+          debit: opening > 0 ? opening : 0,
+          credit: opening < 0 ? Math.abs(opening) : 0,
+          balance: opening,
+          kind: 'opening'
+        }
+      : null;
+
+    let running = opening;
+    const accountRows: CustomerReportRow[] = [];
+    const deliveryRows: CustomerReportRow[] = [];
+
+    drafts.forEach(draft => {
+      // Fleet fuelling is internal to the station and never changes the
+      // customer's account balance.
+      if (draft.kind !== 'fleet') {
+        running = Math.round((running + draft.value) * 100) / 100;
+      }
+      if (draft.kind !== 'fleet') accountRows.push(toRow(draft, running));
+      if (draft.kind === 'delivery' || draft.kind === 'fleet') {
+        deliveryRows.push(toRow(draft, null));
+      }
+    });
+
+    const completeRows = openingRow ? [openingRow, ...accountRows] : accountRows;
+
+    const deliveriesQty = rangeDeliveries.reduce((sum, d) => sum + (d.litres || 0), 0);
+    const deliveriesValue = rangeDeliveries.reduce((sum, d) => sum + (d.totalAmount || 0), 0);
+    const rangeFleet = customerFleetExpenses.filter(f => inRange(f.date || 0));
+    const companyTotals = {
+      deliveriesQty,
+      deliveriesValue,
+      margin: rangeDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0),
+      fleetQty: rangeFleet.reduce((sum, f) => sum + (f.litres || 0), 0),
+      fleetValue: rangeFleet.reduce((sum, f) => sum + (f.amount || 0), 0),
+      closing: Math.round(running * 100) / 100
+    };
+    const accountDebits = completeRows.reduce((sum, r) => sum + r.debit, 0);
+    const accountCredits = completeRows.reduce((sum, r) => sum + r.credit, 0);
+    const paymentsTotal = rangePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+
+    return {
+      'debits-credits': {
+        rows: completeRows,
+        totals: { ...companyTotals, payments: paymentsTotal, debits: accountDebits, credits: accountCredits }
+      },
+      deliveries: {
+        rows: deliveryRows,
+        totals: {
+          ...companyTotals,
+          payments: 0,
+          debits: deliveryRows.reduce((sum, r) => sum + r.debit, 0),
+          credits: deliveryRows.reduce((sum, r) => sum + r.credit, 0)
+        }
+      },
+      complete: {
+        rows: completeRows,
+        totals: { ...companyTotals, payments: paymentsTotal, debits: accountDebits, credits: accountCredits }
+      }
+    };
+  }, [
+    customer,
+    customerDeliveries,
+    customerPayments,
+    customerAdjustments,
+    customerFleetExpenses,
+    customerStations,
+    invoiceNumberByDelivery,
+    paymentReferenceById,
+    memoNumberByAdjustment,
+    startDate,
+    endDate
+  ]);
+
+  // PDF export for any of the three customer reports.
+  const handleExportStatement = async (
+    kind: CustomerReportKind = 'complete',
+    orientation: ReportOrientation = 'landscape'
+  ) => {
     if (!customer) return;
     try {
-      const doc = new jsPDF();
+      const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4' });
+      const report = customerReports[kind];
+      const totals = report.totals;
+      const periodLabel = startDate || endDate
+        ? `Period: ${startDate ? formatReportDate(parseDateToTimestamp(startDate)) : 'Start'} - ${endDate ? formatReportDate(parseDateToTimestamp(endDate)) : 'Today'}`
+        : 'Period: All Records';
 
-      let currentY = await setupPdfHeader({
+      const rightBoxLines =
+        kind === 'deliveries'
+          ? [
+              { label: 'Delivered :', value: `${reportQty(totals.deliveriesQty)} L` },
+              { label: 'Value :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
+              { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
+              { label: 'Fleet :', value: `KES ${reportMoney(totals.fleetValue)}` }
+            ]
+          : kind === 'debits-credits'
+            ? [
+                { label: 'Debits :', value: `KES ${reportMoney(totals.debits)}` },
+                { label: 'Credits :', value: `KES ${reportMoney(totals.credits)}` },
+                { label: 'Closing Bal :', value: `KES ${reportMoney(totals.closing)}` }
+              ]
+            : [
+                { label: 'Purchases :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
+                { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
+                { label: 'Payments :', value: `KES ${reportMoney(totals.payments)}` },
+                { label: 'Fleet Spend :', value: `KES ${reportMoney(totals.fleetValue)}` },
+                { label: 'Closing Bal :', value: `KES ${reportMoney(totals.closing)}` }
+              ];
+
+      const currentY = await setupPdfHeader({
         doc,
-        title: 'CUSTOMER STATEMENT',
+        title: REPORT_TITLES[kind],
         leftBoxLines: [
           'Loruk Energy Limited',
           'T/A Sales & Distribution',
           'P.O BOX 342',
+          `Customer: ${customer.name}`,
           `Customer ID: ${customer.customerId}`,
-          `Customer Name: ${customer.name}`
+          periodLabel
         ],
-        rightBoxLines: [
-          { label: 'Outstanding Bal :', value: `KES ${calculatedBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
-          { label: 'Total Purchases :', value: `KES ${totalSalesValue.toLocaleString()}` },
-          { label: 'Total Payments :', value: `KES ${totalPaymentsValue.toLocaleString()}` },
-          { label: 'Total Litres :', value: formatLitres(totalFuelLitres) }
-        ]
+        rightBoxLines
       });
 
-      // Line item table: strictly chronological order so closing balances rhyme with debit/credit sequentially
-      const tableHeaders = [['Date', 'Transaction Type', 'Description', 'Debit (KES)', 'Credit (KES)', 'Closing Balance (KES)']];
-      const eventsSorted = [...timelineEvents].sort((a, b) => {
-        const dA = new Date(a.date);
-        const dB = new Date(b.date);
-        const keyA = dA.getFullYear() * 10000 + (dA.getMonth() + 1) * 100 + dA.getDate();
-        const keyB = dB.getFullYear() * 10000 + (dB.getMonth() + 1) * 100 + dB.getDate();
-        if (keyA !== keyB) return keyA - keyB;
-        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-        return (a.createdAt || a.date) - (b.createdAt || b.date);
-      });
-      const fmtAmt = (v: number) =>
-        v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const tableRows = eventsSorted.map(e => {
-        const { debit, credit } = debitCreditOf(e.val);
-        return [
-          format(e.date, 'dd-MMM-yyyy'),
-          e.title,
-          e.description,
-          debit ? fmtAmt(debit) : '',
-          credit ? fmtAmt(credit) : '',
-          fmtAmt(e.balanceAfter)
+      const showBalance = kind !== 'deliveries';
+      const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Value (KES)'];
+      if (showBalance) headers.push('Closing Balance (KES)');
+
+      const body = report.rows.map(r => {
+        const cells = [
+          formatReportDate(r.date),
+          r.documentNo,
+          r.description,
+          r.product,
+          r.quantity != null ? reportQty(r.quantity) : '',
+          r.value !== 0 ? `${r.value < 0 ? '-' : ''}${reportMoney(Math.abs(r.value))}` : ''
         ];
+        if (showBalance) {
+          cells.push(r.balance != null ? `${r.balance < 0 ? '-' : ''}${reportMoney(Math.abs(r.balance))}` : '');
+        }
+        return cells;
       });
-      const pdfTotals = eventsSorted.reduce(
-        (sum, e) => {
-          const { debit, credit } = debitCreditOf(e.val);
-          return { debit: sum.debit + debit, credit: sum.credit + credit };
-        },
-        { debit: 0, credit: 0 }
-      );
+
+      const totalQty = report.rows.reduce((sum, r) => sum + (r.quantity || 0), 0);
+      const accountNet = report.rows
+        .filter(r => r.kind === 'delivery' || r.kind === 'payment' || r.kind === 'adjustment')
+        .reduce((sum, r) => sum + r.value, 0);
+      const signedMoney = (v: number) => `${v < 0 ? '-' : ''}${reportMoney(Math.abs(v))}`;
+      const foot = showBalance
+        ? [['Totals', '', '', '', reportQty(totalQty), signedMoney(accountNet), signedMoney(totals.closing)]]
+        : [['Totals', '', '', '', reportQty(totalQty), reportMoney(report.rows.reduce((sum, r) => sum + r.value, 0))]];
 
       autoTable(doc, {
-        head: tableHeaders,
-        body: tableRows,
-        foot: [[
-          '',
-          'Totals',
-          '',
-          fmtAmt(pdfTotals.debit),
-          fmtAmt(pdfTotals.credit),
-          fmtAmt(calculatedBalance)
-        ]],
+        head: [headers],
+        body,
+        foot,
         startY: currentY,
         theme: 'grid',
         showFoot: 'lastPage',
         headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
         bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200] },
         footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
-        styles: { fontSize: 9 },
+        styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
         columnStyles: {
-          3: { halign: 'right', fontStyle: 'bold' },
-          4: { halign: 'right', fontStyle: 'bold' },
-          5: { halign: 'right', fontStyle: 'bold' }
+          0: { cellWidth: 26 },
+          1: { cellWidth: 27 },
+          2: { cellWidth: 30 },
+          3: { cellWidth: 28 },
+          4: { halign: 'right' },
+          5: { halign: 'right', fontStyle: 'bold' },
+          6: { halign: 'right', fontStyle: 'bold' }
         },
         didParseCell: function(data) {
-          if (data.section === 'body') {
-            const e = eventsSorted[data.row.index];
+          if (data.section !== 'body') return;
+          const row = report.rows[data.row.index];
+          if (!row) return;
 
-            // Debit column (Index 3)
-            if (data.column.index === 3 && e.val > 0) {
-              data.cell.styles.textColor = [99, 102, 241]; // Indigo 500
-              data.cell.styles.fillColor = [238, 242, 255]; // Indigo 50
-            }
-            // Credit column (Index 4)
-            if (data.column.index === 4 && e.val < 0) {
-              data.cell.styles.textColor = [5, 150, 105]; // Emerald 600
-              data.cell.styles.fillColor = [236, 253, 244]; // Emerald 50
-            }
-            // Balance Column (Index 5)
-            if (data.column.index === 5) {
-              if (e.balanceAfter > 0) {
-                data.cell.styles.textColor = [99, 102, 241];
-              } else if (e.balanceAfter < 0) {
-                data.cell.styles.textColor = [5, 150, 105];
-              }
-            }
+          if (data.column.index === 5 && row.value < 0) {
+            data.cell.styles.textColor = [5, 150, 105]; // credit / receipt
+          } else if (data.column.index === 5 && row.value > 0) {
+            data.cell.styles.textColor = [79, 70, 229]; // debit / invoice
+          }
+          if (showBalance && data.column.index === 6 && row.balance != null) {
+            if (row.balance > 0) data.cell.styles.textColor = [79, 70, 229];
+            else if (row.balance < 0) data.cell.styles.textColor = [5, 150, 105];
           }
         }
       });
@@ -912,43 +1256,47 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       // @ts-ignore
       addPdfFooter(doc, (doc as any).lastAutoTable.finalY + 10);
 
-      doc.save(`Statement_${customer.customerId}_${format(new Date(), 'yyyyMMdd')}.pdf`);
+      doc.save(`${REPORT_FILE_PREFIX[kind]}_${customer.customerId}_${format(new Date(), 'yyyyMMdd')}.pdf`);
     } catch (err) {
       console.error(err);
-      alert('Could not download statement: ' + err);
+      alert('Could not download report: ' + err);
     }
   };
 
-  const openExportDialog = () => {
+  const openExportDialog = (kind: CustomerReportKind) => {
     if (!customer) return;
-    const headers = ['Date', 'Transaction Type', 'Description', 'Debit (KES)', 'Credit (KES)', 'Closing Balance (KES)'];
-    const eventsSorted = [...timelineEvents].sort((a, b) => {
-      const dA = new Date(a.date);
-      const dB = new Date(b.date);
-      const keyA = dA.getFullYear() * 10000 + (dA.getMonth() + 1) * 100 + dA.getDate();
-      const keyB = dB.getFullYear() * 10000 + (dB.getMonth() + 1) * 100 + dB.getDate();
-      if (keyA !== keyB) return keyA - keyB;
-      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-      return (a.createdAt || a.date) - (b.createdAt || b.date);
-    });
-    const rows = eventsSorted.map(e => {
-      const { debit, credit } = debitCreditOf(e.val);
-      return [
-        format(e.date, 'dd-MMM-yyyy'),
-        e.title,
-        e.description,
-        debit ? debit.toFixed(2) : '',
-        credit ? credit.toFixed(2) : '',
-        e.balanceAfter.toFixed(2)
+    const report = customerReports[kind];
+    const showBalance = kind !== 'deliveries';
+    const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Value (KES)'];
+    if (showBalance) headers.push('Closing Balance (KES)');
+
+    const rows = report.rows.map(r => {
+      const cells = [
+        formatReportDate(r.date),
+        r.documentNo,
+        r.description,
+        r.product,
+        r.quantity != null ? reportQty(r.quantity) : '',
+        r.value !== 0 ? r.value.toFixed(2) : ''
       ];
+      if (showBalance) cells.push(r.balance != null ? r.balance.toFixed(2) : '');
+      return cells;
     });
-    setExportData({ headers, rows, filename: `Statement_${customer.customerId}_${format(new Date(), 'yyyy-MM-dd')}` });
+
+    setExportReportKind(kind);
+    setExportOrientation(kind === 'deliveries' ? 'portrait' : 'landscape');
+    setExportData({
+      headers,
+      rows,
+      filename: `${REPORT_FILE_PREFIX[kind]}_${customer.customerId}_${format(new Date(), 'yyyy-MM-dd')}`
+    });
+    setReportMenuOpen(false);
     setExportDialogOpen(true);
   };
 
-  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv') => {
+  const handleExport = async (fmt: 'pdf' | 'xls' | 'csv', orientation?: ReportOrientation) => {
     if (fmt === 'pdf') {
-      await handleExportStatement();
+      await handleExportStatement(exportReportKind, orientation || exportOrientation);
       return;
     }
     if (!exportData) return;
@@ -1417,15 +1765,60 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             <ArrowUpDown className="w-3.5 h-3.5 text-[#6366F1]" />
             <span>Adjust</span>
           </button>
-          <button
-            onClick={openExportDialog}
-            className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-            id="btn-customer-dash-export-pdf"
-            title="Export customer statement"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Statement</span>
-          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setReportMenuOpen(v => !v)}
+              className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+              id="btn-customer-dash-export-pdf"
+              title="Export customer reports"
+              aria-expanded={reportMenuOpen}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Statement</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${reportMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {reportMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setReportMenuOpen(false)} />
+                <div className="absolute right-0 top-full mt-1.5 w-64 z-40 glass-panel border border-theme-border bg-[#0b0b0f] rounded-xl shadow-2xl overflow-hidden">
+                  {[
+                    {
+                      kind: 'debits-credits' as const,
+                      label: 'Debits & Credits',
+                      desc: 'Deliveries, payments and debit/credit memos',
+                      icon: <ArrowUpDown className="w-4 h-4 text-indigo-400" />
+                    },
+                    {
+                      kind: 'deliveries' as const,
+                      label: 'Deliveries',
+                      desc: 'Quantity, value and fleet fuelling by truck',
+                      icon: <Truck className="w-4 h-4 text-emerald-400" />
+                    },
+                    {
+                      kind: 'complete' as const,
+                      label: 'Complete Report',
+                      desc: 'Every transaction with the closing balance',
+                      icon: <FileText className="w-4 h-4 text-amber-400" />
+                    }
+                  ].map(option => (
+                    <button
+                      key={option.kind}
+                      type="button"
+                      onClick={() => openExportDialog(option.kind)}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.06] flex items-start gap-2.5 transition-colors cursor-pointer border-b border-theme-border last:border-b-0"
+                    >
+                      <span className="mt-0.5 shrink-0">{option.icon}</span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-bold text-theme-text">{option.label}</span>
+                        <span className="block text-[10px] text-theme-text-muted leading-snug">{option.desc}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1825,10 +2218,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 <button
                   type="button"
                   className="text-xs text-[#4338CA] hover:text-indigo-300 font-bold hover:underline cursor-pointer inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#4338CA]/10 border border-[#4338CA]/25 transition-all"
-                  onClick={handleExportStatement}
+                  onClick={() => handleExportStatement('complete', 'landscape')}
                 >
                   <Calendar className="w-3.5 h-3.5 text-[#4338CA]" />
-                  <span>Open statement PDF report</span>
+                  <span>Open complete report (PDF)</span>
                 </button>
               </div>
             </div>
@@ -1952,7 +2345,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                   return (
                     <tr key={e.id} className={`hover:bg-white/[0.04] transition-colors ${isOpening ? 'bg-white/[0.02] border-b-2 border-white/10' : ''}`}>
                       <td className="modern-td font-mono text-xs text-theme-text-muted">
-                        {format(e.date, 'dd-MMM-yyyy')}
+                        {formatReportDate(e.date)}
                       </td>
                       <td className="modern-td">
                         <div className="flex items-center gap-2.5">
@@ -2689,9 +3082,11 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         <ExportFormatDialog
           isOpen={exportDialogOpen}
           onClose={() => setExportDialogOpen(false)}
-          title="Export Customer Statement"
+          title="Export Customer Report"
           filename={exportData?.filename || 'statement'}
           onExport={handleExport}
+          showOrientation
+          defaultOrientation={exportOrientation}
         />
       )}
     </div>

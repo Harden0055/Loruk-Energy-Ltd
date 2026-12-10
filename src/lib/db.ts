@@ -8,6 +8,7 @@ import {
   isQuotaExceeded, markQuotaExceeded, getLocalCollection, addLocalDoc, updateLocalDoc, deleteLocalDoc
 } from './localDbFallback';
 import { addToSyncQueue } from './sync';
+import { nextPaymentReference } from './utils';
 
 function isQuotaError(error: any) {
   const message = error instanceof Error ? error.message : String(error);
@@ -442,8 +443,22 @@ export const createDelivery = async (data: Omit<Delivery, 'id' | 'updatedBy' | '
 };
 
 export const createPayment = async (data: Omit<Payment, 'id' | 'updatedBy' | 'actionType'>, userEmail: string) => {
+  // Fetch this customer's payments once: the list allocates the next receipt
+  // reference and is reused to rebuild invoice allocations, so a new payment
+  // costs one read instead of two. References follow the per-customer
+  // sequence shown on the customer statement.
+  let existingPayments: Payment[] | null = null;
+  try {
+    existingPayments = await fetchCustomerPayments(data.customerId);
+  } catch (error) {
+    console.warn('Could not load existing payments', error);
+  }
+
+  const referenceNumber =
+    data.referenceNumber || (existingPayments ? nextPaymentReference(existingPayments) : undefined);
   const payload = sanitizePayload({
     ...data,
+    referenceNumber,
     createdAt: Date.now(),
     updatedBy: userEmail,
     actionType: 'create' as const
@@ -457,22 +472,22 @@ export const createPayment = async (data: Omit<Payment, 'id' | 'updatedBy' | 'ac
     payload
   );
   try {
-    const [invoices, payments] = await Promise.all([
-      fetchCustomerInvoices(data.customerId),
-      fetchCustomerPayments(data.customerId)
-    ]);
+    const invoices = await fetchCustomerInvoices(data.customerId);
+    const payments = existingPayments ?? await fetchCustomerPayments(data.customerId);
     const createdId = (result as any)?.id;
     const createdPayment = {
       ...data,
+      referenceNumber,
       id: createdId || `local_${payload.createdAt}`,
       createdAt: payload.createdAt,
       updatedBy: userEmail,
       actionType: 'create' as const
     } as Payment;
     // Include the payment we just wrote even if the read snapshot lags behind.
-    const mergedPayments = createdId
-      ? [...payments.filter(payment => payment.id !== createdId), createdPayment]
-      : [...payments, createdPayment];
+    const mergedPayments = [
+      ...payments.filter(payment => payment.id !== createdPayment.id),
+      createdPayment
+    ];
     await rebuildCustomerInvoiceAllocations(data.customerId, {
       invoices,
       payments: mergedPayments

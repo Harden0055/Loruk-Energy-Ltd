@@ -52,8 +52,8 @@ interface Message {
 }
 
 const QUICK_PROMPTS = [
-  { label: '📊 Pull Business Overview', prompt: 'Please pull a full executive data summary for our business right now: total debtors, fleet consumption, recent deliveries, and active vehicles.' },
-  { label: '🚛 Pull Fleet Fueling Breakdown', prompt: 'Pull our fleet fueling data: breakdown by vehicle, product spend (Diesel, Engine Oil, Greasing, Brake Fluid), and recent transactions.' },
+  { label: '📊 Pull Business Overview', prompt: 'Please pull a full executive data summary for our business right now: total debtors, fleet consumption, recent deliveries, and active trucks.' },
+  { label: '🚛 Pull Fleet Fueling Breakdown', prompt: 'Pull our fleet fueling data: breakdown by truck, product spend (Diesel, Engine Oil, Greasing, Brake Fluid), and recent transactions.' },
   { label: '💰 Who Owes Us Money?', prompt: 'Pull data on all customers with outstanding debt balances, showing credit limits and amount owed.' },
   { label: '⛽ Recent Fuel Deliveries', prompt: 'Pull our recent fuel deliveries with customer names, litres delivered, rates, and total amounts.' },
   { label: '⚡ Log Fleet Fueling', prompt: 'Log 55L of Diesel for truck KDE 179Y at Loruk - Ndalu at rate 219.50 KES.' }
@@ -65,7 +65,7 @@ export default function AIAssistant() {
     {
       id: '1',
       role: 'assistant',
-      text: `### ⚡ Welcome to Loruk Energy Super AI Assistant\n\nI am your intelligent operations & logistics engine with direct read/write capabilities across the entire system.\n\n**What I can do for you:**\n- 📊 **Pull & Read Live Data**: Query customer debts, fleet consumption, delivery logs, fuel rates, and station activities.\n- ✍️ **Write & Execute Operations**: Command me to log fleet expenses, record wholesale deliveries, capture customer payments, register new trucks, or update fuel rates directly from chat.\n- 💡 **Analysis & Auditing**: Calculate vehicle efficiency, identify top credit risks, and generate PDF executive reports.\n\n*Click one of the quick prompts below or type any command to get started!*`
+      text: `### ⚡ Welcome to Loruk Energy Super AI Assistant\n\nI am your intelligent operations & logistics engine with direct read/write capabilities across the entire system.\n\n**What I can do for you:**\n- 📊 **Pull & Read Live Data**: Query customer debts, fleet consumption, delivery logs, fuel rates, and station activities.\n- ✍️ **Write & Execute Operations**: Command me to log fleet expenses, record wholesale deliveries, capture customer payments, register new trucks, or update fuel rates directly from chat.\n- 💡 **Analysis & Auditing**: Calculate truck efficiency, identify top credit risks, and generate PDF executive reports.\n\n*Click one of the quick prompts below or type any command to get started!*`
     }
   ]);
   const [input, setInput] = useState('');

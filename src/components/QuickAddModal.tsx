@@ -72,7 +72,7 @@ export function QuickAddTruckModal({ isOpen, onClose, onSuccess }: QuickAddTruck
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-              Vehicle Registration <span className="text-indigo-400">*</span>
+              Truck Registration <span className="text-indigo-400">*</span>
             </label>
             <input
               type="text"

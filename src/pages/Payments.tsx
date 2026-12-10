@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment, usePaymentAccounts } from '../lib/db';
-import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber } from '../lib/utils';
+import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, buildPaymentReferences, formatReportDate } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X, CreditCard, Wallet, CheckCircle2, Layers } from 'lucide-react';
 import { format } from 'date-fns';
@@ -14,6 +14,21 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
   const isAdmin = (user as any)?.role === 'admin' || user?.email?.includes('admin');
   const { payments, loading } = usePayments();
   const { customers } = useCustomers();
+  const paymentReferences = React.useMemo(() => {
+    // Receipt references are numbered per customer, matching the customer
+    // statement, so each customer's receipts start at PAY-0001.
+    const byCustomer = new Map<string, Payment[]>();
+    payments.forEach(p => {
+      const list = byCustomer.get(p.customerId);
+      if (list) list.push(p);
+      else byCustomer.set(p.customerId, [p]);
+    });
+    const references = new Map<string, string>();
+    byCustomer.forEach(list => {
+      buildPaymentReferences(list).forEach((reference, id) => references.set(id, reference));
+    });
+    return references;
+  }, [payments]);
   const { accounts } = usePaymentAccounts();
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(initialAction === 'add');
@@ -235,6 +250,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
             <thead className="dark:bg-transparent border-b border-theme-border transition-colors">
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
+                <th className="modern-th">Reference</th>
                 <th className="modern-th">Customer</th>
                 <th className="modern-th">Amount</th>
                 <th className="modern-th">Account</th>
@@ -244,12 +260,13 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-blue-900">
               {loading ? (
-                <tr className="modern-tr"><td colSpan={6} className="px-4 py-8 text-center text-gray-500 text-base">Loading payments...</td></tr>
+                <tr className="modern-tr"><td colSpan={7} className="px-4 py-8 text-center text-gray-500 text-base">Loading payments...</td></tr>
               ) : filtered.length === 0 ? (
-                <tr className="modern-tr"><td colSpan={6} className="px-4 py-8 text-center text-gray-500 text-base">No payments found.</td></tr>
+                <tr className="modern-tr"><td colSpan={7} className="px-4 py-8 text-center text-gray-500 text-base">No payments found.</td></tr>
               ) : filtered.map(p => (
                 <tr key={p.id} className="hover:bg-white/5 dark:hover:bg-blue-900/50 transition-colors">
-                  <td className="modern-td">{format(p.date, 'dd-MMM-yyyy')}</td>
+                  <td className="modern-td">{formatReportDate(p.date)}</td>
+                  <td className="modern-td font-mono text-xs text-theme-text-muted">{paymentReferences.get(p.id) || p.referenceNumber || '—'}</td>
                   <td className="modern-td"><button className="hover:underline text-[#4F46E5] hover:text-indigo-300 cursor-pointer font-bold transition-colors" onClick={() => onViewCustomer?.(p.customerId)}>{customers.find(c => c.id === p.customerId)?.name || 'Unknown'}</button></td>
                   <td className="modern-td !text-[#059669] font-bold font-mono text-base">
                     {formatCurrency(p.amount)}
@@ -584,7 +601,7 @@ function DeletePaymentConfirmModal({
               </div>
               <div className="flex justify-between items-center py-1 border-b border-theme-border">
                 <span className="text-gray-500 dark:text-gray-400">Date:</span> 
-                <span className="text-gray-950 dark:text-blue-50 font-semibold">{format(payment.date, 'dd-MMM-yyyy')}</span>
+                <span className="text-gray-950 dark:text-blue-50 font-semibold">{formatReportDate(payment.date)}</span>
               </div>
               <div className="flex justify-between items-center py-1">
                 <span className="text-gray-500 dark:text-gray-400">Payment Amount:</span> 

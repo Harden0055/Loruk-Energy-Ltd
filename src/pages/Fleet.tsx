@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../lib/auth';
 import { useFleetExpenses, createFleetExpense, deleteFleetExpense, updateFleetExpense, useTrucks, useCustomerStations } from '../lib/db';
-import { formatCurrency, getStationColor } from '../lib/utils';
+import { formatCurrency, getStationColor, formatReportDate } from '../lib/utils';
 import { format } from 'date-fns';
 import { Plus, Trash2, Download, Bot, Pencil, Truck, Paperclip, Copy, Check } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -395,7 +395,7 @@ export default function Fleet({
         'Loruk Energy Limited',
         selectedStation === 'all' ? 'T/A Fleet Operations' : `T/A ${selectedStation}`,
         'P.O BOX 342',
-        `Car Reg: ${selectedCar === 'all' ? 'All Cars' : selectedCar}`
+        `Truck Reg: ${selectedCar === 'all' ? 'All Trucks' : selectedCar}`
       ],
       rightBoxLines: [
         { label: 'From Date    :', value: dateFrom ? format(new Date(dateFrom), 'PPP') : 'All Dates' },
@@ -468,7 +468,7 @@ export default function Fleet({
     // Summary block by Car
     doc.setFontSize(10);
     doc.setFont("helvetica", "bold");
-    doc.text('Summary by Car:', 14, currentY);
+    doc.text('Summary by Truck:', 14, currentY);
     doc.setFont("helvetica", "normal");
     currentY += 6;
     
@@ -505,7 +505,7 @@ export default function Fleet({
       headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
       bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200] },
       footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
-      head: [['Date', 'Car Reg', 'Station', 'Product', 'Litres / Qty', 'Amount']],
+      head: [['Date', 'Truck Reg', 'Station', 'Product', 'Litres / Qty', 'Amount']],
       body: [...filteredExpenses].sort((a,b) => a.date - b.date).map(e => [
         format(e.date, 'MMM d, yyyy'), 
         e.carRegistration, 
@@ -530,11 +530,11 @@ export default function Fleet({
   };
 
   const openExportDialog = () => {
-    const headers = ['Date', 'Car Reg', 'Station', 'Product', 'Litres', 'Amount (KES)'];
+    const headers = ['Date', 'Truck Reg', 'Station', 'Product', 'Litres', 'Amount (KES)'];
     const rows = [...filteredExpenses]
       .sort((a, b) => a.date - b.date)
       .map(e => [
-        format(e.date, 'yyyy-MM-dd'),
+        formatReportDate(e.date),
         e.carRegistration,
         e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-',
         e.product || 'Diesel',
@@ -658,7 +658,7 @@ export default function Fleet({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Vehicle</label>
+              <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Truck</label>
               <div className="flex items-center gap-1">
                 <select 
                   value={carReg} 
@@ -892,9 +892,9 @@ export default function Fleet({
           {/* Filters */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <div>
-                <label className="block text-[10px] font-medium text-slate-400 mb-0.5">Car</label>
+                <label className="block text-[10px] font-medium text-slate-400 mb-0.5">Truck</label>
                 <select value={selectedCar} onChange={e => setSelectedCar(e.target.value)} className="w-full px-2 py-1 glass-panel border border-theme-border rounded text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-sm">
-                  <option value="all" className="bg-black text-slate-200">All Cars</option>
+                  <option value="all" className="bg-black text-slate-200">All Trucks</option>
                   {CAR_REGISTRATIONS.map((r, idx) => <option key={`car-filter-${r}-${idx}`} value={r} className="bg-black text-slate-200">{r}</option>)}
                 </select>
               </div>
@@ -1041,7 +1041,7 @@ export default function Fleet({
           <thead>
             <tr className="modern-tr">
               <th className="modern-th">Date</th>
-              <th className="modern-th">Car</th>
+              <th className="modern-th">Truck</th>
               <th className="modern-th">Station</th>
               <th className="modern-th">Product</th>
               <th className="modern-th">Litres / Qty</th>

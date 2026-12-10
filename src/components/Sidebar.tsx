@@ -193,7 +193,7 @@ export default function Sidebar({
       icon: CarFront,
       subPages: [
         { id: 'fleet-all', label: 'Fleet Dispense Matrix', icon: CarFront, page: 'fleet' },
-        { id: 'fleet-direct', label: 'Direct Vehicle Fueling', icon: Fuel, page: 'fleet', params: { action: 'dispense' } },
+        { id: 'fleet-direct', label: 'Direct Truck Fueling', icon: Fuel, page: 'fleet', params: { action: 'dispense' } },
         { id: 'fleet-logs', label: 'Fleet Consumption Logs', icon: History, page: 'fleet' },
       ]
     },

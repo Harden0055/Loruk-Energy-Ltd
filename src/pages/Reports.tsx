@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useCustomers, useDeliveries, usePayments } from '../lib/db';
 import { storage } from '../lib/firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { formatCurrency, formatLitres } from '../lib/utils';
+import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { FileText, Download } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -63,7 +63,7 @@ export default function Reports() {
           litresStr = '-';
         }
         return [
-          format(d.date, 'MM/dd/yyyy'),
+          formatReportDate(d.date),
           typeStr,
           litresStr,
           formatCurrency(d.totalAmount)
@@ -96,7 +96,7 @@ export default function Reports() {
       doc.text('Payments History', 14, nextY);
 
       const paymentRows = customerPayments.map(p => [
-        format(p.date, 'MM/dd/yyyy'),
+        formatReportDate(p.date),
         formatCurrency(p.amount)
       ]);
 

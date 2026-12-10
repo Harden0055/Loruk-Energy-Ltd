@@ -14,7 +14,7 @@ import {
 import { useCustomerStations, createCustomerStation, updateCustomerStation, deleteCustomerStation, useDeliveries, useCustomers } from '../lib/db';
 import { CustomerStation, Customer } from '../types';
 import { stationNameMatches } from '../lib/stationSeed';
-import { format } from 'date-fns';
+import { formatReportDate } from '../lib/utils';
 
 interface CustomerStationsProps {
   initialAction?: string;
@@ -334,7 +334,7 @@ export default function CustomerStations({ initialAction, onNavigate, onNavigate
             <div className="pt-3 border-t border-white/10">
               <p className="text-[10px] text-gray-500 uppercase tracking-wider">Created</p>
               <p className="text-xs font-mono text-gray-400">
-                {format(station.createdAt, 'dd-MMM-yyyy')}
+                {formatReportDate(station.createdAt)}
               </p>
             </div>
           </div>

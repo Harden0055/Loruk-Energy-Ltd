@@ -1,9 +1,8 @@
 import React, { useMemo } from 'react';
-import { format } from 'date-fns';
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
 } from 'recharts';
-import { formatCurrency, formatLitres } from '../lib/utils';
+import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { useDeliveries, usePayments, useFleetExpenses, useCustomers } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
 import { Search, Plus, Trash2, Check, X, Edit2, SlidersHorizontal, ChevronDown, ChevronUp, Fuel, DollarSign, Truck } from 'lucide-react';
@@ -386,7 +385,7 @@ export function FuelVisualizationTable() {
               <thead>
                 <tr className="border-b border-theme-border bg-black/20">
                   <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Type</th>
-                  <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Party/Vehicle</th>
+                  <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Party/Truck</th>
                   <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Details</th>
                   <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Litres</th>
                   <th className="text-left text-xs font-semibold text-gray-400 uppercase tracking-wider">Amount (KES)</th>
@@ -426,7 +425,7 @@ export function FuelVisualizationTable() {
                         {formatCurrencySafe(tx.amount)}
                       </td>
                       <td className="text-xs text-gray-400 font-mono">
-                        {tx.date > 0 ? format(new Date(tx.date), 'dd-MMM-yyyy') : 'Recent'}
+                        {tx.date > 0 ? formatReportDate(tx.date) : 'Recent'}
                       </td>
                     </tr>
                   ))

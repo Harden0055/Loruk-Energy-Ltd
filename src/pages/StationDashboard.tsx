@@ -11,7 +11,7 @@ import {
 } from '../lib/db';
 import { useStations } from '../lib/operationsDb';
 import { Adjustment, CustomerStation, Delivery, CustomerInvoice, Payment, StationInfo } from '../types';
-import { formatCurrency, formatLitres } from '../lib/utils';
+import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
@@ -191,7 +191,7 @@ const productLabel = (product?: string) =>
     .replace(/\s+/g, ' ')
     .trim() || '—';
 
-const dateLabel = (ts?: number) => (ts ? format(new Date(ts), 'dd-MMM-yyyy') : '—');
+const dateLabel = (ts?: number) => (ts ? formatReportDate(ts) : '-');
 
 /** Adjustment amount signed for the ledger: debit increases, credit decreases. */
 const adjustmentSigned = (a: Adjustment) =>
@@ -576,7 +576,7 @@ export default function StationDashboard({
       return (
         r.product.toLowerCase().includes(term) ||
         r.stationName.toLowerCase().includes(term) ||
-        format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
+        formatReportDate(r.date).toLowerCase().includes(term)
       );
     });
   }, [allDeliveryRows, search, productFilter, dateFrom, dateTo]);
@@ -591,7 +591,7 @@ export default function StationDashboard({
         r.truck.toLowerCase().includes(term) ||
         r.stationName.toLowerCase().includes(term) ||
         r.product.toLowerCase().includes(term) ||
-        format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
+        formatReportDate(r.date).toLowerCase().includes(term)
       );
     });
   }, [allFleetRows, search, productFilter, dateFrom, dateTo]);
@@ -1194,7 +1194,7 @@ export default function StationDashboard({
       headers = [
         'Date',
         ...(isCombined ? ['Station'] : []),
-        'Truck / Vehicle',
+        'Truck',
         'Product',
         'Quantity (Litres)',
         'Amount (KES)'
@@ -2362,7 +2362,7 @@ export default function StationDashboard({
                 <tr className="modern-tr">
                   <th className="modern-th">Date</th>
                   {isCombined && <th className="modern-th">Station</th>}
-                  <th className="modern-th">Truck / Vehicle</th>
+                  <th className="modern-th">Truck</th>
                   <th className="modern-th">Product</th>
                   <th className="modern-th text-right">Quantity (Litres)</th>
                   <th className="modern-th text-right">Amount (KES)</th>

@@ -87,6 +87,8 @@ export interface Payment {
   actionType: 'create' | 'update' | 'delete';
   receiptImage?: string;
   receiptText?: string;
+  /** Sequential receipt reference shown on statements, e.g. PAY-0001. */
+  referenceNumber?: string;
   /** Optional bank/M-Pesa/cash account the payment was received into. */
   paymentAccountId?: string;
   /** Oldest-first invoice settlement produced by this payment. */

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { useCustomerStations, useCustomers, useDeliveries, useFleetExpenses, usePayments, useCustomerInvoices } from '../lib/db';
 import { CustomerStation, Delivery, CustomerInvoice, Payment } from '../types';
-import { formatCurrency, formatLitres } from '../lib/utils';
+import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { stationNameMatches } from '../lib/stationSeed';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
@@ -240,7 +240,7 @@ export default function CustomerStationDashboard({
       r =>
         r.product.toLowerCase().includes(term) ||
         r.description.toLowerCase().includes(term) ||
-        format(r.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
+        formatReportDate(r.date).toLowerCase().includes(term)
     );
   }, [rows, search, dateFrom, dateTo]);
 
@@ -334,7 +334,7 @@ export default function CustomerStationDashboard({
       if (!term) return true;
       return (
         (p.invoiceNumbers || '').toLowerCase().includes(term) ||
-        format(p.date, 'dd-MMM-yyyy').toLowerCase().includes(term)
+        formatReportDate(p.date).toLowerCase().includes(term)
       );
     });
   }, [paymentRows, dateFrom, dateTo, search]);
@@ -649,7 +649,7 @@ export default function CustomerStationDashboard({
         'Balance (KES)'
       ];
       const statementBody = statementRows.map(row => [
-        row.date ? format(row.date, 'dd-MMM-yyyy') : 'Opening',
+        row.date ? formatReportDate(row.date) : 'Opening',
         ...(showStationColumn ? [row.stationName] : []),
         row.details,
         row.quantity > 0 ? row.quantity.toFixed(2) : '',
@@ -706,13 +706,13 @@ export default function CustomerStationDashboard({
           head: [[
             'Date',
             ...(showStationColumn ? ['Station'] : []),
-            'Truck / Vehicle',
+            'Truck',
             'Product',
             'Quantity (L)',
             'Amount (KES)'
           ]],
           body: fleetRows.map(f => [
-            format(f.date, 'dd-MMM-yyyy'),
+            formatReportDate(f.date),
             ...(showStationColumn ? [f.stationName] : []),
             f.truck,
             f.product,
@@ -819,7 +819,7 @@ export default function CustomerStationDashboard({
     if (ledgerView === 'payments') {
       header = ['Date', 'Invoice(s) Settled', 'Amount (KES)'];
       lines = filteredPayments.map(p => [
-        format(p.date, 'dd-MMM-yyyy'),
+        formatReportDate(p.date),
         p.invoiceNumbers || 'Customer account',
         p.amount.toFixed(2)
       ]);
@@ -827,7 +827,7 @@ export default function CustomerStationDashboard({
     } else if (ledgerView === 'statement') {
       header = ['Date', 'Details', 'Quantity (L)', 'Debit (KES)', 'Credit (KES)', 'Balance (KES)'];
       lines = statementRows.map(r => [
-        r.date ? format(r.date, 'dd-MMM-yyyy') : 'Opening',
+        r.date ? formatReportDate(r.date) : 'Opening',
         r.details,
         r.quantity > 0 ? r.quantity.toFixed(2) : '',
         r.debit > 0 ? r.debit.toFixed(2) : '',
@@ -836,9 +836,9 @@ export default function CustomerStationDashboard({
       ]);
       filename = `${stationLabel}-statement`;
     } else if (ledgerView === 'fleet') {
-      header = ['Date', 'Truck / Vehicle', 'Product', 'Quantity (Litres)', 'Amount (KES)'];
+      header = ['Date', 'Truck', 'Product', 'Quantity (Litres)', 'Amount (KES)'];
       lines = fleetRows.map(f => [
-        format(f.date, 'dd-MMM-yyyy'),
+        formatReportDate(f.date),
         f.truck,
         f.product,
         f.quantity.toFixed(2),
@@ -848,7 +848,7 @@ export default function CustomerStationDashboard({
     } else {
       header = ['Date', 'Description', 'Product', 'Quantity', 'Amount (KES)'];
       lines = filteredRows.map(r => [
-        format(r.date, 'dd-MMM-yyyy'),
+        formatReportDate(r.date),
         r.description,
         r.product,
         r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
@@ -1221,7 +1221,7 @@ export default function CustomerStationDashboard({
                   filteredRows.map(r => (
                     <tr key={r.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(r.date, 'dd-MMM-yyyy')}
+                        {formatReportDate(r.date)}
                       </td>
                       <td className="modern-td text-theme-text">{r.description}</td>
                       <td className="modern-td">
@@ -1294,7 +1294,7 @@ export default function CustomerStationDashboard({
                       }`}
                     >
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {row.date ? format(row.date, 'dd-MMM-yyyy') : 'Opening'}
+                        {row.date ? formatReportDate(row.date) : 'Opening'}
                       </td>
                       <td className={`modern-td text-xs ${row.credit > 0 ? 'text-teal-300' : 'text-theme-text'}`}>
                         {row.details}
@@ -1359,7 +1359,7 @@ export default function CustomerStationDashboard({
                   filteredPayments.map(p => (
                     <tr key={p.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(p.date, 'dd-MMM-yyyy')}
+                        {formatReportDate(p.date)}
                       </td>
                       <td className="modern-td text-xs text-theme-text-muted">
                         {p.invoiceNumbers || 'Customer account'}
@@ -1410,7 +1410,7 @@ export default function CustomerStationDashboard({
                   fleetRows.map(f => (
                     <tr key={f.id} className="hover:bg-white/[0.03] transition-colors">
                       <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                        {format(f.date, 'dd-MMM-yyyy')}
+                        {formatReportDate(f.date)}
                       </td>
                       <td className="modern-td text-theme-text">{f.truck}</td>
                       <td className="modern-td">

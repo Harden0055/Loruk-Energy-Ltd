@@ -196,7 +196,7 @@ export default function TruckDashboard({
 
        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-panel border border-[#4338CA]/30 p-5 rounded-xl">
-            <h3 className="font-bold text-lg mb-4 text-[#4338CA]">Fuel Spend by Vehicle</h3>
+            <h3 className="font-bold text-lg mb-4 text-[#4338CA]">Fuel Spend by Truck</h3>
             <div className="h-56 relative overflow-hidden" >
                 <ResponsiveContainer width="100%" height="100%"  minWidth={1} minHeight={1}>
                     <BarChart data={vehicleSpendData}>
@@ -315,7 +315,7 @@ export default function TruckDashboard({
             <thead>
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
-                <th className="modern-th">Car Reg</th>
+                <th className="modern-th">Truck Reg</th>
                 <th className="modern-th">Station</th>
                 <th className="modern-th">Product</th>
                 <th className="modern-th">Litres / Qty</th>
