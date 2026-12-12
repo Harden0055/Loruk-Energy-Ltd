@@ -24,6 +24,7 @@ import {
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment } from '../types';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
+import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { useAuth } from '../lib/auth';
 import { format } from 'date-fns';
 import { 
@@ -140,12 +141,6 @@ const reportMoney = (value: number) =>
 const reportQty = (value: number) =>
   value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-const cleanProductLabel = (product?: string) =>
-  (product || '—')
-    .replace(/\s*\bsplit\b\s*/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim() || '—';
-
 interface CustomerDashboardProps {
   customerId: string;
   onBack: () => void;
@@ -252,8 +247,6 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const [adjustAmount, setAdjustAmount] = useState('');
   const [adjustDate, setAdjustDate] = useState(format(new Date(), 'yyyy-MM-dd'));
   const [adjustReason, setAdjustReason] = useState('');
-
-  const { data: productDefs } = useProducts();
 
   useEffect(() => {
     if (activeModal === 'delivery' && customerId && deliveryProduct) {
@@ -568,7 +561,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
         const baseDesc = d.stationEntries && d.stationEntries.length > 1
           ? `Delivered ${d.litres.toLocaleString()}L across ${d.stationEntries.length} stations: ` + d.stationEntries.map((se, idx) => `${entryStations[idx]?.name || 'Station'} ${se.litres.toLocaleString()}L`).join(', ')
-          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000}L split` : ['lpg', 'lubricant'].some(str => d.productType.toLowerCase().includes(str)) ? `Delivered ${d.productType}` : `Delivered ${d.litres.toLocaleString()}L of ${d.productType}`;
+          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000}L split` : ['lpg', 'lubricant'].some(str => (d.productType || '').toLowerCase().includes(str)) ? `Delivered ${formatProductLabel(d.productType)}` : `Delivered ${d.litres.toLocaleString()}L of ${formatProductLabel(d.productType)}`;
         const deliveryMargin = (d.litres || 0) * marginForDelivery(d);
 
         let stationName = entryStations.map(s => s.name).join(', ');
@@ -964,7 +957,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         sortOrder: 1,
         documentNo: invoiceNo ? `INV-${invoiceNo}` : '—',
         description: 'Invoice',
-        product: cleanProductLabel(d.productType),
+        product: formatProductLabel(d.productType),
         quantity: d.litres || 0,
         value: amount,
         debit: amount,
@@ -997,13 +990,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       if (!inRange(a.date || 0)) return;
       const amount = a.amount || 0;
       const isDebit = a.type === 'debit';
+      const reason = (a.description || '').trim();
+      const memoLabel = isDebit ? 'Debit Memo' : 'Credit Memo';
       drafts.push({
         id: `adjustment-${a.id}`,
         date: a.date || 0,
         createdAt: a.createdAt || 0,
         sortOrder: isDebit ? 3 : 4,
         documentNo: memoNumberByAdjustment.get(a.id) || '—',
-        description: isDebit ? 'Debit Memo' : 'Credit Memo',
+        // Keep the memo type and the reason (KDY 340A fuelling, loan,
+        // insurance, …) together so the report explains each adjustment.
+        description: reason ? `${memoLabel} - ${reason}` : memoLabel,
         product: '—',
         quantity: null,
         value: isDebit ? amount : -amount,
@@ -1022,7 +1019,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         sortOrder: 2,
         documentNo: f.carRegistration || '—',
         description: 'Fleet Fuelling',
-        product: cleanProductLabel(f.product),
+        // Older fleet entries have no product recorded; they are diesel
+        // fuelling, matching the Fleet page default.
+        product: formatProductLabel(f.product || 'Diesel'),
         quantity: f.litres || 0,
         value: f.amount || 0,
         debit: 0,
@@ -1073,22 +1072,23 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       : null;
 
     let running = opening;
-    const accountRows: CustomerReportRow[] = [];
+    const completeRows: CustomerReportRow[] = openingRow ? [openingRow] : [];
+    const accountRows: CustomerReportRow[] = openingRow ? [openingRow] : [];
     const deliveryRows: CustomerReportRow[] = [];
 
     drafts.forEach(draft => {
       // Fleet fuelling is internal to the station and never changes the
-      // customer's account balance.
+      // customer's account balance, but it still belongs in the complete report.
       if (draft.kind !== 'fleet') {
         running = Math.round((running + draft.value) * 100) / 100;
       }
-      if (draft.kind !== 'fleet') accountRows.push(toRow(draft, running));
+      const row = toRow(draft, running);
+      completeRows.push(row);
+      if (draft.kind !== 'fleet') accountRows.push(row);
       if (draft.kind === 'delivery' || draft.kind === 'fleet') {
         deliveryRows.push(toRow(draft, null));
       }
     });
-
-    const completeRows = openingRow ? [openingRow, ...accountRows] : accountRows;
 
     const deliveriesQty = rangeDeliveries.reduce((sum, d) => sum + (d.litres || 0), 0);
     const deliveriesValue = rangeDeliveries.reduce((sum, d) => sum + (d.totalAmount || 0), 0);
@@ -1101,13 +1101,13 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       fleetValue: rangeFleet.reduce((sum, f) => sum + (f.amount || 0), 0),
       closing: Math.round(running * 100) / 100
     };
-    const accountDebits = completeRows.reduce((sum, r) => sum + r.debit, 0);
-    const accountCredits = completeRows.reduce((sum, r) => sum + r.credit, 0);
+    const accountDebits = accountRows.reduce((sum, r) => sum + r.debit, 0);
+    const accountCredits = accountRows.reduce((sum, r) => sum + r.credit, 0);
     const paymentsTotal = rangePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
     return {
       'debits-credits': {
-        rows: completeRows,
+        rows: accountRows,
         totals: { ...companyTotals, payments: paymentsTotal, debits: accountDebits, credits: accountCredits }
       },
       deliveries: {
@@ -1156,7 +1156,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         kind === 'deliveries'
           ? [
               { label: 'Delivered :', value: `${reportQty(totals.deliveriesQty)} L` },
-              { label: 'Value :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
+              { label: 'Amount :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
               { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
               { label: 'Fleet :', value: `KES ${reportMoney(totals.fleetValue)}` }
             ]
@@ -1189,7 +1189,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       });
 
       const showBalance = kind !== 'deliveries';
-      const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Value (KES)'];
+      const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Amount (KES)'];
       if (showBalance) headers.push('Closing Balance (KES)');
 
       const body = report.rows.map(r => {
@@ -1267,7 +1267,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     if (!customer) return;
     const report = customerReports[kind];
     const showBalance = kind !== 'deliveries';
-    const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Value (KES)'];
+    const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Amount (KES)'];
     if (showBalance) headers.push('Closing Balance (KES)');
 
     const rows = report.rows.map(r => {
@@ -2651,18 +2651,16 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                     className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg text-white font-semibold cursor-pointer outline-none hover:border-emerald-500 hover:text-emerald-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 shadow-sm transition-colors"
                   >
                     {uniqueProducts.map(p => (
-                      <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{p.name}</option>
+                      <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(p.name)}</option>
                     ))}
                     {uniqueProducts.length === 0 && (
                       <>
-                        <option value="Diesel" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Diesel</option>
-                        <option value="Super (Premium)" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super (Premium)</option>
-                        <option value="Engine Oil" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Engine Oil</option>
-                        <option value="Brake Fluid" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Brake Fluid</option>
-                        <option value="Greasing" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Greasing</option>
+                        {PRODUCT_NAMES.map(name => (
+                          <option key={name} value={name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(name)}</option>
+                        ))}
                       </>
                     )}
-                    <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super/Diesel Split</option>
+                    <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS & AGO (Split)</option>
                     <option value="__ADD_NEW_PRODUCT__" className="bg-emerald-500/10 text-emerald-300 font-bold">+ Add New Product...</option>
                   </select>
                 </div>

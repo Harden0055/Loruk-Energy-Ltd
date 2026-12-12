@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { formatCurrency, formatLitres, parseDateToTimestamp } from '../lib/utils';
+import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { Search, Plus, Trash2, Check, X } from 'lucide-react';
 
 interface DeliveryFormData {
@@ -200,12 +201,10 @@ export function DataCollectionForm({
                 className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg text-slate-200 font-semibold cursor-pointer outline-none hover:border-emerald-500 hover:text-emerald-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 shadow-sm transition-colors text-base product-select"
               >
                 <option value="" disabled>Select product type...</option>
-                <option value="Diesel">Diesel</option>
-                <option value="Super (Premium)">Super (Premium)</option>
-                <option value="Engine Oil">Engine Oil</option>
-                <option value="Brake Fluid">Brake Fluid</option>
-                <option value="Greasing">Greasing</option>
-                <option value="Super/Diesel Split">Super/Diesel Split</option>
+                {PRODUCT_NAMES.map(name => (
+                  <option key={name} value={name}>{formatProductLabel(name)}</option>
+                ))}
+                <option value="Super/Diesel Split">PMS & AGO (Split)</option>
               </select>
             </div>
 

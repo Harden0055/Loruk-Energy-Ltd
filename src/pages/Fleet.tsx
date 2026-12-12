@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../lib/auth';
 import { useFleetExpenses, createFleetExpense, deleteFleetExpense, updateFleetExpense, useTrucks, useCustomerStations } from '../lib/db';
 import { formatCurrency, getStationColor, formatReportDate } from '../lib/utils';
+import { formatProductLabel } from '../lib/productCatalog';
 import { format } from 'date-fns';
 import { Plus, Trash2, Download, Bot, Pencil, Truck, Paperclip, Copy, Check } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -510,7 +511,7 @@ export default function Fleet({
         format(e.date, 'MMM d, yyyy'), 
         e.carRegistration, 
         e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-', 
-        e.product || 'Diesel',
+        formatProductLabel(e.product || 'Diesel'),
         e.litres ? `${e.litres} L` : '-',
         `${e.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KES`
       ]),
@@ -537,7 +538,7 @@ export default function Fleet({
         formatReportDate(e.date),
         e.carRegistration,
         e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-',
-        e.product || 'Diesel',
+        formatProductLabel(e.product || 'Diesel'),
         e.litres ? e.litres.toFixed(2) : '-',
         e.amount.toFixed(2)
       ]);
@@ -732,7 +733,7 @@ export default function Fleet({
               >
                 {FLEET_PRODUCTS.map((p) => (
                   <option key={`opt-prod-${p}`} value={p} className="bg-black text-slate-200">
-                    {p}
+                    {formatProductLabel(p)}
                   </option>
                 ))}
               </select>
@@ -909,7 +910,7 @@ export default function Fleet({
                 <label className="block text-[10px] font-medium text-[#4338CA] mb-0.5">Product</label>
                 <select value={selectedProduct} onChange={e => setSelectedProduct(e.target.value)} className="w-full px-2 py-1 glass-panel border border-[#4338CA]/40 rounded text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-[#4338CA] shadow-sm">
                   <option value="all" className="bg-black text-slate-200">All Products</option>
-                  {FLEET_PRODUCTS.map(p => <option key={`prod-filter-${p}`} value={p} className="bg-black text-slate-200">{p}</option>)}
+                  {FLEET_PRODUCTS.map(p => <option key={`prod-filter-${p}`} value={p} className="bg-black text-slate-200">{formatProductLabel(p)}</option>)}
                 </select>
               </div>
               <div>
@@ -1068,7 +1069,7 @@ export default function Fleet({
                 </td>
                 <td className="modern-td">
                   <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${getProductBadgeStyle(e.product)}`}>
-                    {e.product || 'Diesel'}
+                    {formatProductLabel(e.product || 'Diesel')}
                   </span>
                 </td>
                 <td className="modern-td">{e.litres ? `${e.litres.toLocaleString()} L` : '-'}</td>

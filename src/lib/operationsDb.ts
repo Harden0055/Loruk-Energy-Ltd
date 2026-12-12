@@ -6,14 +6,10 @@ import {
   GrillPurchase, GrillSale, DailyExpense, ExpenseCategory, CashPosition, DailyInvoice, Station, FuelRate,
   StationInfo, LPGInventory, BurnerInventory, InvoicePayment, DailyReportRecord, OpeningStock, StationCustomer, ProductDef
 } from '../types';
+import { STANDARD_PRODUCTS } from './productCatalog';
 
-export const FLEET_OPERATIONAL_PRODUCTS = [
-  { name: 'Diesel', category: 'White Oils', sortOrder: 1, namespace: 'fleet' as const, system: 'main' as const },
-  { name: 'Super (Premium)', category: 'White Oils', sortOrder: 2, namespace: 'fleet' as const, system: 'main' as const },
-  { name: 'Engine Oil', category: 'Lubricants', sortOrder: 3, namespace: 'fleet' as const, system: 'main' as const },
-  { name: 'Brake Fluid', category: 'Lubricants', sortOrder: 4, namespace: 'fleet' as const, system: 'main' as const },
-  { name: 'Greasing', category: 'Services', sortOrder: 5, namespace: 'fleet' as const, system: 'main' as const },
-];
+/** Products available to fleet fuelling and delivery entry forms. */
+export const FLEET_OPERATIONAL_PRODUCTS = STANDARD_PRODUCTS;
 
 export function useProducts() {
   return useGenericCollection<ProductDef>('products', 'sortOrder', 'asc');
@@ -980,15 +976,13 @@ export async function replaceProductsWithStandard(existingProducts: ProductDef[]
     }
   }
 
-  const standardProducts = [
-    { id: 'diesel', name: 'Diesel', category: 'White Oils', sortOrder: 1 },
-    { id: 'super_premium', name: 'Super (Premium)', category: 'White Oils', sortOrder: 2 },
-    { id: 'engine_oil', name: 'Engine Oil', category: 'Lubricants', sortOrder: 3 },
-    { id: 'brake_fluid', name: 'Brake Fluid', category: 'Lubricants', sortOrder: 4 },
-    { id: 'greasing', name: 'Greasing', category: 'Services', sortOrder: 5 },
-  ];
+  const standardProducts = STANDARD_PRODUCTS;
+
+  const idFor = (name: string) =>
+    name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
   for (const sp of standardProducts) {
+    const productId = idFor(sp.name);
     const payload = { 
       name: sp.name, 
       category: sp.category,
@@ -996,23 +990,20 @@ export async function replaceProductsWithStandard(existingProducts: ProductDef[]
       createdAt: Date.now(),
       createdBy: auth.currentUser?.email || auth.currentUser?.uid || 'System'
     };
-    await setDoc(doc(db, 'products', sp.id), payload);
-    await addLocalDoc('products', { ...payload, id: sp.id });
+    await setDoc(doc(db, 'products', productId), payload);
+    await addLocalDoc('products', { ...payload, id: productId });
   }
 
 // Update past records to point to these strict names AND link productId
-  const nameToId: Record<string, string> = {
-    'Diesel': 'diesel',
+  const nameToId: Record<string, string> = {};
+  STANDARD_PRODUCTS.forEach(p => { nameToId[p.name] = idFor(p.name); });
+  Object.assign(nameToId, {
     'Diesel Fuel': 'diesel',
-    'Super (Premium)': 'super_premium',
     'Super Petrol': 'super_premium',
     'Premium': 'super_premium',
-    'Engine Oil': 'engine_oil',
     'Engine oil': 'engine_oil',
-    'Brake Fluid': 'brake_fluid',
-    'Brake fluid': 'brake_fluid',
-    'Greasing': 'greasing'
-  };
+    'Brake fluid': 'brake_fluid'
+  });
 
   const mappings = {
     'Super Petrol': 'Super (Premium)',

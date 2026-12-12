@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
+import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { formatCurrency, formatLitres, parseDateToTimestamp, formatReportDate } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { Search, Plus, Trash2, AlertTriangle, X, Edit2, CheckCircle2, Check, SlidersHorizontal, RotateCcw, Fuel, Coins, Flame, Download, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
@@ -40,14 +41,14 @@ function ProductLabel({ productType }: { productType: string }) {
     const [head, ...rest] = productType.split('/');
     return (
       <>
-        <span className={PRODUCT_TONES.super.text}>{head}</span>
+        <span className={PRODUCT_TONES.super.text}>{formatProductLabel(head)}</span>
         <span className="text-gray-400 dark:text-gray-500">/</span>
-        <span className={PRODUCT_TONES.diesel.text}>{rest.join('/')}</span>
+        <span className={PRODUCT_TONES.diesel.text}>{formatProductLabel(rest.join('/').replace(/\s*split\s*/i, ''))}</span>
       </>
     );
   }
   const tone = productTone(productType);
-  return <span className={PRODUCT_TONES[tone].text}>{productType}</span>;
+  return <span className={PRODUCT_TONES[tone].text}>{formatProductLabel(productType)}</span>;
 }
 
 interface DeleteDeliveryProps {
@@ -490,7 +491,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
         ? d.stationEntries.map(e => e.stationName || 'Unassigned').join('; ')
         : d.stationName || '-',
       d.productId || '-',
-      d.productType,
+      formatProductLabel(d.productType),
       d.litres.toFixed(2),
       d.totalAmount.toFixed(2)
     ]);
@@ -921,14 +922,13 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
               >
                 <option value="All" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">All Products</option>
                 {uniqueProducts.map(p => (
-                  <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{p.name}</option>
+                  <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(p.name)}</option>
                 ))}
                 {uniqueProducts.length === 0 && (
                   <>
-                    <option value="Diesel" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Diesel</option>
-                    <option value="Super (Premium)" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super (Premium)</option>
-                    <option value="Brake fluid" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Brake fluid</option>
-                    <option value="Engine oil" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Engine oil</option>
+                    {PRODUCT_NAMES.map(name => (
+                      <option key={name} value={name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(name)}</option>
+                    ))}
                   </>
                 )}
               </select>
@@ -1335,15 +1335,13 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                           className="px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-sm font-bold text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                         >
                           {uniqueProducts.map(p => (
-                            <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{p.name}</option>
+                            <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(p.name)}</option>
                           ))}
                           {uniqueProducts.length === 0 && (
                             <>
-                              <option value="Diesel" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Diesel</option>
-                              <option value="Super (Premium)" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super (Premium)</option>
-                              <option value="Engine Oil" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Engine Oil</option>
-                              <option value="Brake Fluid" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Brake Fluid</option>
-                              <option value="Greasing" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Greasing</option>
+                              {PRODUCT_NAMES.map(name => (
+                                <option key={name} value={name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(name)}</option>
+                              ))}
                             </>
                           )}
                         </select>
@@ -1949,18 +1947,16 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
                 className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg text-slate-200 font-semibold cursor-pointer outline-none hover:border-emerald-500 hover:text-emerald-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 shadow-sm transition-colors text-base product-select"
               >
                 {uniqueProducts.map(p => (
-                  <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{p.name}</option>
+                  <option key={p.id} value={p.name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(p.name)}</option>
                 ))}
                 {uniqueProducts.length === 0 && (
                   <>
-                    <option value="Diesel" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Diesel</option>
-                    <option value="Super (Premium)" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super (Premium)</option>
-                    <option value="Engine Oil" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Engine Oil</option>
-                    <option value="Brake Fluid" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Brake Fluid</option>
-                    <option value="Greasing" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Greasing</option>
+                    {PRODUCT_NAMES.map(name => (
+                      <option key={name} value={name} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">{formatProductLabel(name)}</option>
+                    ))}
                   </>
                 )}
-                <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Super/Diesel Split</option>
+                <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS & AGO (Split)</option>
               </select>
             </div>
             <div>

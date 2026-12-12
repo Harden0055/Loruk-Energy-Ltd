@@ -12,6 +12,7 @@ import {
 import { useStations } from '../lib/operationsDb';
 import { Adjustment, CustomerStation, Delivery, CustomerInvoice, Payment, StationInfo } from '../types';
 import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
+import { formatProductLabel } from '../lib/productCatalog';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
@@ -184,12 +185,8 @@ const splitLabel = (superLitres?: number, dieselLitres?: number) =>
 const hasSplitHalves = (superLitres?: number, dieselLitres?: number) =>
   (Number(superLitres) || 0) > 0 || (Number(dieselLitres) || 0) > 0;
 
-/** Product labels never expose storage words such as "Split". */
-const productLabel = (product?: string) =>
-  (product || '—')
-    .replace(/\s*\bsplit\b\s*/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim() || '—';
+/** Product labels use the business wording (PMS/AGO) and never expose "Split". */
+const productLabel = (product?: string) => formatProductLabel(product);
 
 const dateLabel = (ts?: number) => (ts ? formatReportDate(ts) : '-');
 
@@ -553,7 +550,7 @@ export default function StationDashboard({
         date: f.date,
         stationName: matchView(f.station)?.name || f.station || '—',
         truck: f.carRegistration || '—',
-        product: productLabel(f.product),
+        product: productLabel(f.product || 'Diesel'),
         quantity: f.litres || 0,
         amount: f.amount || 0
       }))

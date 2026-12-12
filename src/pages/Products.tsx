@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useProducts, addProduct, updateProduct, deleteProduct } from '../lib/operationsDb';
+import { PRODUCT_CATEGORIES, STANDARD_PRODUCTS, formatProductLabel } from '../lib/productCatalog';
 import { ProductDef } from '../types';
 import { Plus, Pencil, Trash2, X, Box, Copy } from 'lucide-react';
 import { useConfirm } from '../components/useConfirm';
 import { motion, AnimatePresence } from 'motion/react';
 
 // Standard product categories the app recognises; custom ones can be added inline.
-const STANDARD_CATEGORIES = ['White Oils', 'Lubricants', 'Services'];
+const STANDARD_CATEGORIES = PRODUCT_CATEGORIES;
 
 export default function Products() {
   const { data: products, loading } = useProducts();
@@ -14,39 +15,44 @@ export default function Products() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { confirm: confirmDelete, dialog: confirmDialog } = useConfirm();
+  // Guard against overlapping seed runs while Firestore snapshots catch up —
+  // without it, several missing products could each be inserted twice.
+  const seedingRef = useRef(false);
 
   useEffect(() => {
-    if (!loading && products) {
-      const standardList = [
-        { name: 'Diesel', category: 'White Oils', sortOrder: 1, namespace: 'fleet' as const, system: 'main' as const },
-        { name: 'Super (Premium)', category: 'White Oils', sortOrder: 2, namespace: 'fleet' as const, system: 'main' as const },
-        { name: 'Engine Oil', category: 'Lubricants', sortOrder: 3, namespace: 'fleet' as const, system: 'main' as const },
-        { name: 'Brake Fluid', category: 'Lubricants', sortOrder: 4, namespace: 'fleet' as const, system: 'main' as const },
-        { name: 'Greasing', category: 'Services', sortOrder: 5, namespace: 'fleet' as const, system: 'main' as const }
-      ];
+    if (loading || !products || seedingRef.current) return;
 
-      const existingLower = products.map(p => (p.name || '').toLowerCase().trim());
-      standardList.forEach(async (sp) => {
-        const found = existingLower.some(el => 
-          el === sp.name.toLowerCase() || 
+    const missing = STANDARD_PRODUCTS.filter(sp => {
+      const target = sp.name.toLowerCase().trim();
+      return !products.some(p => {
+        const el = (p.name || '').toLowerCase().trim();
+        return (
+          el === target ||
           (sp.name.includes('Premium') && (el.includes('premium') || el.includes('super')))
         );
-        if (!found) {
-          try {
-            await addProduct({ 
-              name: sp.name, 
-              category: sp.category, 
-              sortOrder: sp.sortOrder,
-              namespace: sp.namespace,
-              system: sp.system 
-            } as any);
-          } catch (e) {
-            console.error('Seed error:', e);
-          }
-        }
       });
-    }
-  }, [products?.length, loading]);
+    });
+    if (missing.length === 0) return;
+
+    seedingRef.current = true;
+    (async () => {
+      for (const sp of missing) {
+        try {
+          await addProduct({ 
+            name: sp.name, 
+            category: sp.category, 
+            sortOrder: sp.sortOrder,
+            namespace: sp.namespace,
+            system: sp.system 
+          } as any);
+        } catch (e) {
+          console.error('Seed error:', e);
+        }
+      }
+      // Stay locked for this mount: a deleted standard product should not be
+      // recreated behind the user's back until the page is reopened.
+    })();
+  }, [products, loading]);
 
   const [form, setForm] = useState<Partial<ProductDef>>({
     name: '',
@@ -222,12 +228,14 @@ export default function Products() {
         <div className="text-xs space-y-1">
           <p className="font-bold text-slate-200">Active Operational Products</p>
           <p className="text-slate-400 leading-relaxed">
-            The main application is restricted strictly to the 5 active operational products: 
-            <span className="text-emerald-400 font-semibold ml-1">Diesel</span>, 
-            <span className="text-teal-300 font-semibold ml-1">Super (Premium)</span>, 
-            <span className="text-indigo-300 font-semibold ml-1">Engine Oil</span>, 
-            <span className="text-amber-300 font-semibold ml-1">Brake Fluid</span>, and 
-            <span className="text-cyan-300 font-semibold ml-1">Greasing</span>.
+            The main application uses the standard operational catalogue:
+            <span className="text-emerald-400 font-semibold ml-1">AGO (Diesel)</span> and
+            <span className="text-teal-300 font-semibold ml-1">PMS (Super)</span> under White Oils,
+            <span className="text-cyan-300 font-semibold ml-1">LPG</span>,
+            <span className="text-indigo-300 font-semibold ml-1">Engine Oil</span> and
+            <span className="text-amber-300 font-semibold ml-1">Brake Fluid</span> under Lubricants,
+            <span className="text-violet-300 font-semibold ml-1">Greasing</span> as a service, and
+            <span className="text-rose-300 font-semibold ml-1">Uniforms</span>.
           </p>
         </div>
       </div>
@@ -346,7 +354,7 @@ export default function Products() {
               {uniqueProducts.map(p => (
                 <tr key={p.id} className="hover:bg-white/5 dark:hover:bg-blue-900/10 transition-colors">
                   <td className="modern-td font-mono text-sm text-theme-text-muted">{p.id}</td>
-                  <td className="modern-td">{p.name}</td>
+                  <td className="modern-td">{formatProductLabel(p.name)}</td>
                   <td className="modern-td text-sm text-theme-text-muted">{p.category || '—'}</td>
                   <td className="modern-td">
                     <div className="flex items-center gap-3">

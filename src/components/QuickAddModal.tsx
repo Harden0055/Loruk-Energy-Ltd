@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Truck, Building2, UserPlus, Check, Plus, MapPin, Box } from 'lucide-react';
 import { createTruck, createCustomer, createCustomerStation } from '../lib/db';
 import { addStation, addProduct, addAdjustmentReason } from '../lib/operationsDb';
+import { PRODUCT_CATEGORIES } from '../lib/productCatalog';
 
 interface QuickAddTruckModalProps {
   isOpen: boolean;
@@ -577,7 +578,7 @@ interface QuickAddProductModalProps {
   onCreated: (productName: string) => void;
 }
 
-const PRODUCT_CATEGORY_OPTIONS = ['White Oils', 'Lubricants', 'Services'];
+const PRODUCT_CATEGORY_OPTIONS = PRODUCT_CATEGORIES;
 
 /**
  * Shortcut modal for adding a fuel product directly from the delivery form's
@@ -585,7 +586,7 @@ const PRODUCT_CATEGORY_OPTIONS = ['White Oils', 'Lubricants', 'Services'];
  */
 export function QuickAddProductModal({ isOpen, onClose, onCreated }: QuickAddProductModalProps) {
   const [name, setName] = useState('');
-  const [category, setCategory] = useState(PRODUCT_CATEGORY_OPTIONS[0]);
+  const [category, setCategory] = useState<string>(PRODUCT_CATEGORY_OPTIONS[0]);
   const [newCategory, setNewCategory] = useState('');
   const [addingCategory, setAddingCategory] = useState(false);
   const [loading, setLoading] = useState(false);
