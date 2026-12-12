@@ -97,6 +97,15 @@ const debitCreditOf = (val: number) => ({
 type CustomerReportKind = 'debits-credits' | 'deliveries' | 'complete';
 type ReportOrientation = 'portrait' | 'landscape';
 
+type StatementSort = 'latest' | 'oldest' | 'amount-desc' | 'amount-asc';
+
+const STATEMENT_SORT_OPTIONS: Array<{ value: StatementSort; label: string }> = [
+  { value: 'latest', label: 'Latest First' },
+  { value: 'oldest', label: 'Oldest First' },
+  { value: 'amount-desc', label: 'Amount: High to Low' },
+  { value: 'amount-asc', label: 'Amount: Low to High' }
+];
+
 interface CustomerReportRow {
   id: string;
   date: number;
@@ -109,6 +118,27 @@ interface CustomerReportRow {
   credit: number;
   balance: number | null;
   kind: 'opening' | 'delivery' | 'payment' | 'adjustment' | 'fleet';
+}
+
+interface CustomerTimelineEvent {
+  id: string;
+  date: number;
+  createdAt?: number;
+  type: 'opening' | 'delivery' | 'payment' | 'adjustment';
+  title: string;
+  description: string;
+  amount: number;
+  val: number;
+  litres?: number;
+  margin?: number;
+  createdBy: string;
+  stationName?: string;
+  stationId?: string;
+  stationLinks?: Array<{ id: string; name: string }>;
+  sortOrder: number;
+  receiptImage?: string;
+  receiptText?: string;
+  balanceAfter: number;
 }
 
 interface CustomerReportTotals {
@@ -180,7 +210,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [sortStrategy, setSortStrategy] = useState<'newest' | 'oldest'>('newest');
+  const [sortStrategy, setSortStrategy] = useState<StatementSort>('latest');
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [showCharts, setShowCharts] = useState(false);
   // Chart metric switch: litres delivered vs payments received vs daily fuel rate (AGO/PMS)
   const [chartMetric, setChartMetric] = useState<'litres' | 'received' | 'rate'>('litres');
@@ -521,6 +552,15 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return text.toLowerCase().includes(search.toLowerCase());
   };
 
+  /** Customer opening balance signed for the ledger (advance = credit). */
+  const customerOpeningBalance = useMemo(
+    () =>
+      customer?.openingBalance
+        ? (customer.openingBalanceType === 'advance' ? -customer.openingBalance : customer.openingBalance)
+        : 0,
+    [customer]
+  );
+
   const calculatedBalance = useMemo(() => {
     if (!customer) return 0;
     let balance = customer.openingBalance 
@@ -542,7 +582,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   }, [customer, customerDeliveries, customerPayments, customerAdjustments]);
 
   const timelineEvents = useMemo(() => {
-    const rawTransactions = [
+    const rawTransactions: Array<Omit<CustomerTimelineEvent, 'balanceAfter'>> = [
       ...customerDeliveries.map(d => {
         // Resolve the station(s) for the STATION column. Multi-station
         // deliveries use their entry breakdown; single deliveries use their
@@ -582,6 +622,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           description: deliveryMargin > 0 ? `${baseDesc} · Margin Ksh ${Math.round(deliveryMargin).toLocaleString()}` : baseDesc,
           amount: d.totalAmount, 
           val: d.totalAmount,
+          litres: d.litres || 0,
+          margin: deliveryMargin,
           createdBy: d.createdBy || 'System',
           stationName,
           stationId,
@@ -635,9 +677,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       return cA - cB;
     });
 
-    const openingBalanceVal = customer?.openingBalance 
-      ? (customer.openingBalanceType === 'advance' ? -customer.openingBalance : customer.openingBalance) 
-      : 0;
+    const openingBalanceVal = customerOpeningBalance;
 
     let runningBalance = openingBalanceVal;
 
@@ -690,21 +730,68 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       return true;
     });
 
-    return sortStrategy === 'newest' ? [...filtered].reverse() : filtered;
+    if (sortStrategy === 'oldest') return filtered;
+    if (sortStrategy === 'latest') return [...filtered].reverse();
+    const dir = sortStrategy === 'amount-desc' ? -1 : 1;
+    return [...filtered].sort(
+      (a, b) => dir * (Math.abs(a.val) - Math.abs(b.val)) || b.date - a.date
+    );
   }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy]);
 
-  // Debit/credit totals for the statement currently on screen (respects filters).
-  const statementTotals = useMemo(
-    () =>
-      timelineEvents.reduce(
-        (sum, e) => {
-          const { debit, credit } = debitCreditOf(e.val);
-          return { debit: sum.debit + debit, credit: sum.credit + credit };
-        },
-        { debit: 0, credit: 0 }
-      ),
-    [timelineEvents]
-  );
+  // Filtered statement totals: everything below is recalculated from the rows
+  // currently visible (type, search and date filters included).
+  const statementTotals = useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    let deliveriesValue = 0;
+    let deliveriesLitres = 0;
+    let deliveryMargin = 0;
+    let deliveryCount = 0;
+    let paymentsValue = 0;
+    let paymentCount = 0;
+
+    timelineEvents.forEach(e => {
+      // The opening balance is a carried-forward position, not a movement, so
+      // it never contributes to the debit/credit movements shown in the totals.
+      if (e.type !== 'opening') {
+        const { debit: d, credit: c } = debitCreditOf(e.val);
+        debit += d;
+        credit += c;
+      }
+
+      if (e.type === 'delivery') {
+        deliveriesValue += e.amount || 0;
+        deliveriesLitres += e.litres || 0;
+        deliveryMargin += e.margin || 0;
+        deliveryCount += 1;
+      } else if (e.type === 'payment') {
+        paymentsValue += e.amount || 0;
+        paymentCount += 1;
+      }
+    });
+
+    // Closing balance is the actual balance after the last visible transaction
+    // in date order (not after the last row when sorted by amount).
+    const chronological = [...timelineEvents].sort(
+      (a, b) => a.date - b.date || (a.createdAt || 0) - (b.createdAt || 0)
+    );
+    const closing = chronological.length
+      ? chronological[chronological.length - 1].balanceAfter
+      : customerOpeningBalance;
+
+    return {
+      debit,
+      credit,
+      net: debit - credit,
+      deliveriesValue,
+      deliveriesLitres,
+      deliveryMargin,
+      deliveryCount,
+      paymentsValue,
+      paymentCount,
+      closing
+    };
+  }, [timelineEvents, customerOpeningBalance]);
 
   // Automated background synchronization so stored customer.balance matches calculated balance
   useEffect(() => {
@@ -942,12 +1029,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     type Draft = Omit<CustomerReportRow, 'balance'> & { createdAt: number; sortOrder: number };
     const drafts: Draft[] = [];
-    const rangeDeliveries: Delivery[] = [];
-    const rangePayments: Payment[] = [];
 
     customerDeliveries.forEach(d => {
       if (!inRange(d.date || 0)) return;
-      rangeDeliveries.push(d);
       const amount = d.totalAmount || 0;
       const invoiceNo = invoiceNumberByDelivery.get(d.id);
       drafts.push({
@@ -968,7 +1052,6 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     customerPayments.forEach(p => {
       if (!inRange(p.date || 0)) return;
-      rangePayments.push(p);
       const amount = p.amount || 0;
       drafts.push({
         id: `payment-${p.id}`,
@@ -1071,57 +1154,117 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         }
       : null;
 
+    // Running balances are always calculated over the whole chronological
+    // ledger so the closing balance reconciles. Filters and sorting are applied
+    // afterwards, only affecting which rows (and totals) are shown.
     let running = opening;
-    const completeRows: CustomerReportRow[] = openingRow ? [openingRow] : [];
-    const accountRows: CustomerReportRow[] = openingRow ? [openingRow] : [];
-    const deliveryRows: CustomerReportRow[] = [];
-
+    const ledger: CustomerReportRow[] = openingRow ? [openingRow] : [];
     drafts.forEach(draft => {
       // Fleet fuelling is internal to the station and never changes the
       // customer's account balance, but it still belongs in the complete report.
       if (draft.kind !== 'fleet') {
         running = Math.round((running + draft.value) * 100) / 100;
       }
-      const row = toRow(draft, running);
-      completeRows.push(row);
-      if (draft.kind !== 'fleet') accountRows.push(row);
-      if (draft.kind === 'delivery' || draft.kind === 'fleet') {
-        deliveryRows.push(toRow(draft, null));
-      }
+      ledger.push(toRow(draft, running));
     });
 
-    const deliveriesQty = rangeDeliveries.reduce((sum, d) => sum + (d.litres || 0), 0);
-    const deliveriesValue = rangeDeliveries.reduce((sum, d) => sum + (d.totalAmount || 0), 0);
-    const rangeFleet = customerFleetExpenses.filter(f => inRange(f.date || 0));
+    // Same type/search filters as the on-screen statement. The opening row is
+    // kept for type filters (it is the brought-forward position), but it can be
+    // excluded by a search term.
+    const matchesFilters = (row: CustomerReportRow): boolean => {
+      if (row.kind !== 'opening' && filterType !== 'all') {
+        if (filterType === 'delivery' && row.kind !== 'delivery') return false;
+        if (filterType === 'payment' && row.kind !== 'payment') return false;
+        if (filterType === 'adjustment' && row.kind !== 'adjustment') return false;
+      }
+      if (searchTerm.trim() !== '') {
+        const q = searchTerm.toLowerCase();
+        const haystack = `${row.description} ${row.product} ${row.documentNo}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    };
+
+    const applySort = (rows: CustomerReportRow[]): CustomerReportRow[] => {
+      if (sortStrategy === 'oldest') return rows;
+      if (sortStrategy === 'latest') return [...rows].reverse();
+      const dir = sortStrategy === 'amount-desc' ? -1 : 1;
+      return [...rows].sort(
+        (a, b) => dir * (Math.abs(a.value) - Math.abs(b.value)) || b.date - a.date
+      );
+    };
+
+    const completeFiltered = ledger.filter(matchesFilters);
+    const accountFiltered = completeFiltered.filter(r => r.kind !== 'fleet');
+    const deliveryFiltered = completeFiltered.filter(r => r.kind === 'delivery' || r.kind === 'fleet');
+
+    const completeRows = applySort(completeFiltered);
+    const accountRows = applySort(accountFiltered);
+    const deliveryRows = applySort(deliveryFiltered);
+
+    // Totals follow the rows currently visible after filters + search.
+    const visibleDeliveryIds = new Set(
+      completeFiltered.filter(r => r.kind === 'delivery').map(r => r.id)
+    );
+    const visibleDeliveries = customerDeliveries.filter(d => visibleDeliveryIds.has(`delivery-${d.id}`));
+    const visibleFleetRows = completeFiltered.filter(r => r.kind === 'fleet');
+    const visiblePaymentRows = completeFiltered.filter(r => r.kind === 'payment');
+
+    const deliveriesQty = visibleDeliveries.reduce((sum, d) => sum + (d.litres || 0), 0);
+    const deliveriesValue = visibleDeliveries.reduce((sum, d) => sum + (d.totalAmount || 0), 0);
     const companyTotals = {
       deliveriesQty,
       deliveriesValue,
-      margin: rangeDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0),
-      fleetQty: rangeFleet.reduce((sum, f) => sum + (f.litres || 0), 0),
-      fleetValue: rangeFleet.reduce((sum, f) => sum + (f.amount || 0), 0),
-      closing: Math.round(running * 100) / 100
+      margin: visibleDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0),
+      fleetQty: visibleFleetRows.reduce((sum, r) => sum + (r.quantity || 0), 0),
+      fleetValue: visibleFleetRows.reduce((sum, r) => sum + (r.value || 0), 0),
+      // Closing balance after the last visible movement in date order.
+      closing: completeFiltered.length
+        ? (completeFiltered[completeFiltered.length - 1].balance ?? Math.round(opening * 100) / 100)
+        : Math.round(opening * 100) / 100
     };
-    const accountDebits = accountRows.reduce((sum, r) => sum + r.debit, 0);
-    const accountCredits = accountRows.reduce((sum, r) => sum + r.credit, 0);
-    const paymentsTotal = rangePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+
+    // The opening row is a carried-forward position, not a movement: exclude it
+    // from the debit/credit movement totals so they reconcile with visible rows.
+    const sumMovements = (rows: CustomerReportRow[]) =>
+      rows.reduce(
+        (acc, r) => {
+          if (r.kind === 'opening') return acc;
+          return { debits: acc.debits + r.debit, credits: acc.credits + r.credit };
+        },
+        { debits: 0, credits: 0 }
+      );
+
+    const accountMovements = sumMovements(accountRows);
+    const paymentTotal = visiblePaymentRows.reduce((sum, r) => sum + Math.abs(r.value), 0);
 
     return {
       'debits-credits': {
         rows: accountRows,
-        totals: { ...companyTotals, payments: paymentsTotal, debits: accountDebits, credits: accountCredits }
+        totals: {
+          ...companyTotals,
+          payments: paymentTotal,
+          debits: accountMovements.debits,
+          credits: accountMovements.credits
+        }
       },
       deliveries: {
         rows: deliveryRows,
         totals: {
           ...companyTotals,
           payments: 0,
-          debits: deliveryRows.reduce((sum, r) => sum + r.debit, 0),
-          credits: deliveryRows.reduce((sum, r) => sum + r.credit, 0)
+          debits: deliveriesValue,
+          credits: 0
         }
       },
       complete: {
         rows: completeRows,
-        totals: { ...companyTotals, payments: paymentsTotal, debits: accountDebits, credits: accountCredits }
+        totals: {
+          ...companyTotals,
+          payments: paymentTotal,
+          debits: accountMovements.debits,
+          credits: accountMovements.credits
+        }
       }
     };
   }, [
@@ -1135,7 +1278,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     paymentReferenceById,
     memoNumberByAdjustment,
     startDate,
-    endDate
+    endDate,
+    filterType,
+    searchTerm,
+    sortStrategy
   ]);
 
   // PDF export for any of the three customer reports.
@@ -1216,6 +1362,24 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         ? [['Totals', '', '', '', reportQty(totalQty), signedMoney(accountNet), signedMoney(totals.closing)]]
         : [['Totals', '', '', '', reportQty(totalQty), reportMoney(report.rows.reduce((sum, r) => sum + r.value, 0))]];
 
+      // Orientation-aware widths keep every header above its own column.
+      const contentWidth = doc.internal.pageSize.getWidth() - 28;
+      const columnFractions = showBalance
+        ? (orientation === 'landscape'
+            ? [0.10, 0.13, 0.26, 0.14, 0.11, 0.13, 0.13]
+            : [0.10, 0.13, 0.26, 0.13, 0.10, 0.14, 0.14])
+        : (orientation === 'landscape'
+            ? [0.11, 0.15, 0.32, 0.16, 0.12, 0.14]
+            : [0.11, 0.15, 0.30, 0.16, 0.12, 0.16]);
+      const columnStyles: Record<number, { cellWidth: number; halign: 'left' | 'right'; fontStyle?: 'bold' }> = {};
+      columnFractions.forEach((fraction, index) => {
+        columnStyles[index] = {
+          cellWidth: contentWidth * fraction,
+          halign: index >= 4 ? 'right' : 'left',
+          ...(index === 5 ? { fontStyle: 'bold' } : {})
+        };
+      });
+
       autoTable(doc, {
         head: [headers],
         body,
@@ -1227,15 +1391,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200] },
         footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'bold', lineWidth: 0.1, lineColor: [200, 200, 200] },
         styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
-        columnStyles: {
-          0: { cellWidth: 26 },
-          1: { cellWidth: 27 },
-          2: { cellWidth: 30 },
-          3: { cellWidth: 28 },
-          4: { halign: 'right' },
-          5: { halign: 'right', fontStyle: 'bold' },
-          6: { halign: 'right', fontStyle: 'bold' }
-        },
+        columnStyles,
         didParseCell: function(data) {
           if (data.section !== 'body') return;
           const row = report.rows[data.row.index];
@@ -1887,15 +2043,15 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {/* Card 1: Outstanding Balance (Indigo Indigo figure) OR Advance Balance (Green figure) */}
         <div className={`rounded-xl px-3.5 py-2.5 border border-white/10 bg-white/[0.02] cursor-pointer transition-all duration-200 ${
-          calculatedBalance < 0 
+          statementTotals.closing < 0 
             ? 'card-hover-green' 
             : 'card-hover-indigo'
         }`}>
           <div className="flex items-center justify-between">
             <span className={`text-[10px] font-extrabold uppercase tracking-wider ${
-              calculatedBalance < 0 ? 'text-green-accent' : 'text-slate-400'
+              statementTotals.closing < 0 ? 'text-green-accent' : 'text-slate-400'
             }`}>
-              {calculatedBalance < 0 ? 'Advance Balance' : 'Outstanding Balance'}
+              {statementTotals.closing < 0 ? 'Advance Balance' : 'Outstanding Balance'}
             </span>
             <button
               onClick={verifyBalance}
@@ -1906,19 +2062,19 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             </button>
           </div>
           <div className="flex items-baseline gap-1 mt-1">
-            <span className={`text-xs font-bold ${calculatedBalance < 0 ? 'text-green-accent' : 'text-indigo-accent'}`}>Ksh</span>
+            <span className={`text-xs font-bold ${statementTotals.closing < 0 ? 'text-green-accent' : 'text-indigo-accent'}`}>Ksh</span>
             <span className={`text-base sm:text-lg font-black font-mono tracking-tight leading-none ${
-              calculatedBalance < 0 ? 'text-green-accent' : 'text-indigo-accent'
+              statementTotals.closing < 0 ? 'text-green-accent' : 'text-indigo-accent'
             }`}>
-              {calculatedBalance < 0 ? '-' : ''}{Math.abs(calculatedBalance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {statementTotals.closing < 0 ? '-' : ''}{Math.abs(statementTotals.closing).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
           <div className="mt-1 text-[10px] truncate">
-            {calculatedBalance < 0 ? (
+            {statementTotals.closing < 0 ? (
               <span className="text-green-accent font-bold">Advance Credit Balance</span>
             ) : isCreditRisk ? (
               <span className="text-red-400 font-extrabold">Credit Limit Exceeded</span>
-            ) : calculatedBalance > 0 ? (
+            ) : statementTotals.closing > 0 ? (
               <span className="text-slate-400 font-medium">Receivable Balance Owed</span>
             ) : (
               <span className="text-slate-400 font-medium">Settled (Nil Balance)</span>
@@ -1953,21 +2109,21 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">Total Deliveries</span>
             <span className="text-[10px] font-mono text-slate-300 font-bold bg-white/5 px-1.5 py-0.5 rounded border border-white/10">
-              {totalFuelLitres.toLocaleString()} L
+              {statementTotals.deliveriesLitres.toLocaleString()} L
             </span>
           </div>
           <div className="flex items-baseline gap-1 mt-1">
             <span className="text-xs font-bold text-indigo-accent">Ksh</span>
             <span className="text-base sm:text-lg font-black font-mono text-indigo-accent tracking-tight leading-none">
-              {totalSalesValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {statementTotals.deliveriesValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
           <div className="mt-1 text-[10px] text-slate-400 font-medium">
-            {customerDeliveries.length} orders dispensed
+            {statementTotals.deliveryCount} orders dispensed
           </div>
           {(customer?.profitMargin || 0) > 0 && (
             <div className="mt-0.5 text-[10px] font-extrabold text-green-accent">
-              Est. Margin: Ksh {totalMarginValue.toLocaleString('en-US', { maximumFractionDigits: 0 })} @ KES {(customer?.profitMargin || 0).toLocaleString()}/L
+              Est. Margin: Ksh {statementTotals.deliveryMargin.toLocaleString('en-US', { maximumFractionDigits: 0 })} @ KES {(customer?.profitMargin || 0).toLocaleString()}/L
             </div>
           )}
         </div>
@@ -1977,13 +2133,13 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">Total Received</span>
             <span className="text-[10px] font-mono text-slate-300 font-bold bg-white/5 px-1.5 py-0.5 rounded border border-white/10">
-              {customerPayments.length} receipts
+              {statementTotals.paymentCount} receipts
             </span>
           </div>
           <div className="flex items-baseline gap-1 mt-1">
             <span className="text-xs font-bold text-green-accent">Ksh</span>
             <span className="text-base sm:text-lg font-black font-mono text-green-accent tracking-tight leading-none">
-              {totalPaymentsValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {statementTotals.paymentsValue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
           <div className="mt-1 text-[10px] text-slate-400 font-medium">
@@ -2241,20 +2397,49 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Strategy toggle */}
-              <button
-                type="button"
-                onClick={() => setSortStrategy(prev => prev === 'newest' ? 'oldest' : 'newest')}
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg uppercase tracking-wider transition-all cursor-pointer border flex items-center gap-1.5 ${
-                  sortStrategy === 'newest'
-                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-extrabold shadow-[0_0_15px_rgba(0,230,118,0.2)]'
-                    : 'border-transparent text-theme-text-muted hover:text-theme-text hover:bg-white/5'
-                }`}
-                title="Toggle chronological sorting. Currently showing latest transactions at the top."
-              >
-                <ArrowUpDown className="w-3.5 h-3.5" />
-                <span>{sortStrategy === 'newest' ? 'Latest First' : 'Oldest First'}</span>
-              </button>
+              {/* Arrange / sort dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setSortMenuOpen(prev => !prev)}
+                  className="px-2.5 py-1 text-xs font-bold rounded-lg uppercase tracking-wider transition-all cursor-pointer border bg-emerald-500/15 text-emerald-400 border-emerald-500/30 font-extrabold shadow-[0_0_15px_rgba(0,230,118,0.2)] flex items-center gap-1.5"
+                  title="Rearrange the statement"
+                  aria-haspopup="menu"
+                  aria-expanded={sortMenuOpen}
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <span>{STATEMENT_SORT_OPTIONS.find(option => option.value === sortStrategy)?.label || 'Latest First'}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${sortMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {sortMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1 z-30 w-52 rounded-lg border border-theme-border bg-[#0B0F19] shadow-2xl overflow-hidden"
+                  >
+                    {STATEMENT_SORT_OPTIONS.map(option => {
+                      const isActive = option.value === sortStrategy;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setSortStrategy(option.value);
+                            setSortMenuOpen(false);
+                          }}
+                          className={`w-full text-left px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'text-theme-text-muted hover:bg-white/5 hover:text-theme-text'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Quick type filter */}
               <div className="flex flex-wrap gap-1 bg-theme-panel border border-theme-border p-0.5 rounded-lg">
@@ -2325,10 +2510,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
                 <th className="modern-th">Activity</th>
+                <th className="modern-th">Description</th>
                 <th className="modern-th">Station</th>
-                <th className="modern-th text-right">Debit (KES)</th>
-                <th className="modern-th text-right">Credit (KES)</th>
-                <th className="modern-th text-right">Closing Balance</th>
+                <th className="modern-th text-right">Amount (KES)</th>
+                <th className="modern-th text-right">Closing Balance (KES)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-theme-border">
@@ -2425,14 +2610,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                           <span className="!text-[#4338CA]">
                             Ksh {debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
-                        ) : (
-                          <span className="text-theme-text-muted/50">–</span>
-                        )}
-                      </td>
-                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono font-bold text-sm whitespace-nowrap tabular-nums">
-                        {credit > 0 ? (
+                        ) : credit > 0 ? (
                           <span className="!text-[#059669]">
-                            Ksh {credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            -Ksh {credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         ) : (
                           <span className="text-theme-text-muted/50">–</span>
@@ -2460,21 +2640,24 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             </tbody>
             <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
               <tr className="modern-tr">
-                <td colSpan={3} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
-                  Reconciliation Summary & Total Position
+                <td colSpan={4} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
+                  Reconciliation Summary &amp; Total Position
+                  <span className="ml-2 normal-case tracking-normal font-sans text-[10px] text-theme-text-muted/70">
+                    ({timelineEvents.length} visible {timelineEvents.length === 1 ? 'row' : 'rows'})
+                  </span>
                 </td>
-                <td className="px-4 sm:px-6 py-4 text-right font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                  <span className="block text-[10px] uppercase font-sans tracking-widest text-indigo-accent">Total Debits</span>
-                  <span className="text-indigo-accent font-mono font-bold">Ksh {statementTotals.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                </td>
-                <td className="px-4 sm:px-6 py-4 text-right font-mono text-xs text-theme-text-muted whitespace-nowrap">
-                  <span className="block text-[10px] uppercase font-sans tracking-widest text-green-accent">Total Credits</span>
-                  <span className="text-green-accent font-mono font-bold">Ksh {statementTotals.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <td className="px-4 sm:px-6 py-4 text-right font-mono text-xs whitespace-nowrap">
+                  <span className="block text-[10px] uppercase font-sans tracking-widest text-indigo-accent">
+                    Total Debits: Ksh {statementTotals.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  <span className="block text-[10px] uppercase font-sans tracking-widest text-green-accent mt-0.5">
+                    Total Credits: Ksh {statementTotals.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
                 </td>
                 <td className="px-4 sm:px-6 py-4 text-right font-mono font-black text-sm sm:text-base whitespace-nowrap">
-                  <span className="block text-[10px] uppercase font-sans tracking-widest text-slate-400">Final Closing Balance</span>
-                  <span className={calculatedBalance > 0 ? 'text-indigo-accent' : calculatedBalance < 0 ? 'text-green-accent' : 'text-slate-300'}>
-                    {calculatedBalance < 0 ? '-' : ''}Ksh {Math.abs(calculatedBalance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  <span className="block text-[10px] uppercase font-sans tracking-widest text-slate-400">Filtered Closing Balance</span>
+                  <span className={statementTotals.closing > 0 ? 'text-indigo-accent' : statementTotals.closing < 0 ? 'text-green-accent' : 'text-slate-300'}>
+                    {statementTotals.closing < 0 ? '-' : ''}Ksh {Math.abs(statementTotals.closing).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 </td>
               </tr>

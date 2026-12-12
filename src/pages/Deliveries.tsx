@@ -1189,12 +1189,15 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                       <div className="h-4 bg-gray-200/80 dark:bg-white/5 rounded w-20 ml-auto"></div>
                     </td>
                     <td className="modern-td">
+                      <div className="h-4 bg-gray-200/80 dark:bg-white/5 rounded w-20 ml-auto"></div>
+                    </td>
+                    <td className="modern-td">
                       <div className="h-8 w-8 bg-gray-200/80 dark:bg-white/5 rounded-md ml-auto"></div>
                     </td>
                   </tr>
                 ))
               ) : filtered.length === 0 ? (
-                <tr className="modern-tr"><td colSpan={6} className="px-4 py-8 text-center text-gray-600 dark:text-gray-300 text-base">No deliveries found.</td></tr>
+                <tr className="modern-tr"><td colSpan={7} className="px-4 py-8 text-center text-gray-600 dark:text-gray-300 text-base">No deliveries found.</td></tr>
               ) : filtered.map((d, idx) => {
                 const isEditing = editingId === d.id;
                 return (
