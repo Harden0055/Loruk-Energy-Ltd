@@ -23,6 +23,7 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment } from '../types';
+import { shortenManualMemo, fleetMemoDescription } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { useAuth } from '../lib/auth';
@@ -127,6 +128,7 @@ interface CustomerTimelineEvent {
   type: 'opening' | 'delivery' | 'payment' | 'adjustment';
   title: string;
   description: string;
+  documentNo?: string;
   amount: number;
   val: number;
   litres?: number;
@@ -507,11 +509,11 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   // an internal cost and never changes the customer's account balance.
   const customerFleetExpenses = useMemo(() => {
     const stationNames = customerStations.map(s => s.name).filter(Boolean);
-    if (stationNames.length === 0) return [];
     return (fleetExpenses || []).filter(f =>
+      f.customerId === customerId ||
       stationNames.some(name => stationNameMatches(f.station, name))
     );
-  }, [fleetExpenses, customerStations]);
+  }, [fleetExpenses, customerStations, customerId]);
 
   // Profit (margin) date-range filter for the green profit card
   const [profitStartDate, setProfitStartDate] = useState('');
@@ -620,6 +622,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           type: 'delivery' as const,
           title: 'Fuel Delivery',
           description: deliveryMargin > 0 ? `${baseDesc} · Margin Ksh ${Math.round(deliveryMargin).toLocaleString()}` : baseDesc,
+          documentNo: invoiceNumberByDelivery.get(d.id) ? `INV-${invoiceNumberByDelivery.get(d.id)}` : '—',
           amount: d.totalAmount, 
           val: d.totalAmount,
           litres: d.litres || 0,
@@ -638,6 +641,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         type: 'payment' as const, 
         title: 'Payment Received',
         description: 'Payment processed successfully',
+        documentNo: paymentReferenceById.get(p.id) || '—',
         amount: p.amount, 
         val: -p.amount,
         createdBy: p.createdBy || 'System',
@@ -650,8 +654,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         date: a.date, 
         createdAt: a.createdAt,
         type: 'adjustment' as const, 
-        title: a.type === 'credit' ? 'Balance Credit' : 'Balance Debit',
-        description: a.description || 'Account Adjustment',
+        title: a.type === 'credit' ? 'Credit Memo' : 'Debit Memo',
+        description: shortenManualMemo(a.description, a.type, a.sourceType),
+        documentNo: memoNumberByAdjustment.get(a.id) || '—',
         amount: a.amount, 
         val: a.type === 'debit' ? a.amount : -a.amount,
         createdBy: a.createdBy || 'System',
@@ -736,7 +741,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return [...filtered].sort(
       (a, b) => dir * (Math.abs(a.val) - Math.abs(b.val)) || b.date - a.date
     );
-  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy]);
+  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment]);
 
   // Filtered statement totals: everything below is recalculated from the rows
   // currently visible (type, search and date filters included).
@@ -1081,9 +1086,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         createdAt: a.createdAt || 0,
         sortOrder: isDebit ? 3 : 4,
         documentNo: memoNumberByAdjustment.get(a.id) || '—',
-        // Keep the memo type and the reason (KDY 340A fuelling, loan,
-        // insurance, …) together so the report explains each adjustment.
-        description: reason ? `${memoLabel} - ${reason}` : memoLabel,
+        // Fleet memos keep the requested "KDY 340A - fuelling" wording. Manual
+        // memos are shortened to "From - name" / "To - name".
+        description: shortenManualMemo(reason, a.type, a.sourceType) || memoLabel,
         product: '—',
         quantity: null,
         value: isDebit ? amount : -amount,
@@ -1100,8 +1105,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         date: f.date || 0,
         createdAt: 0,
         sortOrder: 2,
-        documentNo: f.carRegistration || '—',
-        description: 'Fleet Fuelling',
+        documentNo: f.adjustmentId ? (memoNumberByAdjustment.get(f.adjustmentId) || '—') : '—',
+        description: fleetMemoDescription(f),
         // Older fleet entries have no product recorded; they are diesel
         // fuelling, matching the Fleet page default.
         product: formatProductLabel(f.product || 'Diesel'),
@@ -1198,7 +1203,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     const accountFiltered = completeFiltered.filter(r => r.kind !== 'fleet');
     const deliveryFiltered = completeFiltered.filter(r => r.kind === 'delivery' || r.kind === 'fleet');
 
-    const completeRows = applySort(completeFiltered);
+    const completeRows = applySort(accountFiltered);
     const accountRows = applySort(accountFiltered);
     const deliveryRows = applySort(deliveryFiltered);
 
@@ -1316,7 +1321,6 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 { label: 'Purchases :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
                 { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
                 { label: 'Payments :', value: `KES ${reportMoney(totals.payments)}` },
-                { label: 'Fleet Spend :', value: `KES ${reportMoney(totals.fleetValue)}` },
                 { label: 'Closing Bal :', value: `KES ${reportMoney(totals.closing)}` }
               ];
 
@@ -1942,19 +1946,16 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                     {
                       kind: 'debits-credits' as const,
                       label: 'Debits & Credits',
-                      desc: 'Deliveries, payments and debit/credit memos',
                       icon: <ArrowUpDown className="w-4 h-4 text-indigo-400" />
                     },
                     {
                       kind: 'deliveries' as const,
                       label: 'Deliveries',
-                      desc: 'Quantity, value and fleet fuelling by truck',
                       icon: <Truck className="w-4 h-4 text-emerald-400" />
                     },
                     {
                       kind: 'complete' as const,
                       label: 'Complete Report',
-                      desc: 'Every transaction with the closing balance',
                       icon: <FileText className="w-4 h-4 text-amber-400" />
                     }
                   ].map(option => (
@@ -1962,13 +1963,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                       key={option.kind}
                       type="button"
                       onClick={() => openExportDialog(option.kind)}
-                      className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.06] flex items-start gap-2.5 transition-colors cursor-pointer border-b border-theme-border last:border-b-0"
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors cursor-pointer border-b border-theme-border last:border-b-0"
                     >
-                      <span className="mt-0.5 shrink-0">{option.icon}</span>
-                      <span className="min-w-0">
-                        <span className="block text-xs font-bold text-theme-text">{option.label}</span>
-                        <span className="block text-[10px] text-theme-text-muted leading-snug">{option.desc}</span>
-                      </span>
+                      <span className="shrink-0">{option.icon}</span>
+                      <span className="text-xs font-bold text-theme-text">{option.label}</span>
                     </button>
                   ))}
                 </div>
@@ -2509,6 +2507,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             <thead className="border-b border-theme-border">
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
+                <th className="modern-th">Document No</th>
                 <th className="modern-th">Activity</th>
                 <th className="modern-th">Description</th>
                 <th className="modern-th">Station</th>
@@ -2519,7 +2518,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             <tbody className="divide-y divide-theme-border">
               {timelineEvents.length === 0 ? (
                 <tr className="modern-tr">
-                  <td colSpan={6} className="px-6 py-12 text-center text-theme-text-muted text-sm font-medium">
+                  <td colSpan={7} className="px-6 py-12 text-center text-theme-text-muted text-sm font-medium">
                     No matching activity logs registered for this filter set.
                   </td>
                 </tr>
@@ -2531,6 +2530,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                     <tr key={e.id} className={`hover:bg-white/[0.04] transition-colors ${isOpening ? 'bg-white/[0.02] border-b-2 border-white/10' : ''}`}>
                       <td className="modern-td font-mono text-xs text-theme-text-muted">
                         {formatReportDate(e.date)}
+                      </td>
+                      <td className="modern-td font-mono text-[11px] font-semibold text-theme-text">
+                        {e.documentNo || '—'}
                       </td>
                       <td className="modern-td">
                         <div className="flex items-center gap-2.5">
@@ -2550,11 +2552,12 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                             } ${e.type === 'adjustment' ? 'cursor-pointer hover:scale-110' : ''}`} 
                             onClick={() => {
                               if (e.type === 'adjustment') {
+                                const source = customerAdjustments.find(a => `adj-${a.id}` === e.id);
                                 setEditingAdjustment({ ...e, originalType: e.title.includes('Credit') ? 'credit' : 'debit' });
                                 setAdjustType(e.title.includes('Credit') ? 'credit' : 'debit');
                                 setAdjustAmount(e.amount.toString());
                                 setAdjustDate(format(e.date, 'yyyy-MM-dd'));
-                                setAdjustReason(e.description);
+                                setAdjustReason(source?.description || e.description);
                                 setActiveModal('edit_adjustment');
                               }
                             }}
@@ -2640,7 +2643,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             </tbody>
             <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
               <tr className="modern-tr">
-                <td colSpan={4} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
+                <td colSpan={5} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
                   Reconciliation Summary &amp; Total Position
                   <span className="ml-2 normal-case tracking-normal font-sans text-[10px] text-theme-text-muted/70">
                     ({timelineEvents.length} visible {timelineEvents.length === 1 ? 'row' : 'rows'})

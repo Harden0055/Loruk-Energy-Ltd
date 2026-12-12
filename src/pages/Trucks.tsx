@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useTrucks, createTruck, updateTruck, deleteTruck } from '../lib/db';
 import { Truck as TruckIcon, Search, Plus, Trash2, Pencil, AlertTriangle, X, CheckCircle2, ShieldAlert, LineChart } from 'lucide-react';
 import { Truck as TruckType } from '../types';
+import { format } from 'date-fns';
 
 interface TrucksProps {
   onNavigateToTruck: (reg: string) => void;
@@ -38,6 +39,14 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
   // Form fields
   const [registration, setRegistration] = useState('');
   const [status, setStatus] = useState<'active' | 'inactive'>('active');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [driverLicence, setDriverLicence] = useState('');
+  const [insuranceExpiry, setInsuranceExpiry] = useState('');
+  const [nextServiceDate, setNextServiceDate] = useState('');
+  const [odometer, setOdometer] = useState('');
+  const [capacityLitres, setCapacityLitres] = useState('');
+  const [notes, setNotes] = useState('');
 
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -48,6 +57,14 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
     setEditingTruck(null);
     setRegistration('');
     setStatus('active');
+    setDriverName('');
+    setDriverPhone('');
+    setDriverLicence('');
+    setInsuranceExpiry('');
+    setNextServiceDate('');
+    setOdometer('');
+    setCapacityLitres('');
+    setNotes('');
     setFormError(null);
     setIsFormOpen(true);
   };
@@ -57,6 +74,14 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
     setEditingTruck(truck);
     setRegistration(truck.registration || '');
     setStatus(truck.status || 'active');
+    setDriverName(truck.driverName || '');
+    setDriverPhone(truck.driverPhone || '');
+    setDriverLicence(truck.driverLicence || '');
+    setInsuranceExpiry(truck.insuranceExpiry ? format(new Date(truck.insuranceExpiry), 'yyyy-MM-dd') : '');
+    setNextServiceDate(truck.nextServiceDate ? format(new Date(truck.nextServiceDate), 'yyyy-MM-dd') : '');
+    setOdometer(truck.odometer != null ? String(truck.odometer) : '');
+    setCapacityLitres(truck.capacityLitres != null ? String(truck.capacityLitres) : '');
+    setNotes(truck.notes || '');
     setFormError(null);
     setIsFormOpen(true);
   };
@@ -90,6 +115,14 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
       const payload: Partial<TruckType> = {
         registration: cleanReg,
         status,
+        driverName: driverName.trim(),
+        driverPhone: driverPhone.trim(),
+        driverLicence: driverLicence.trim(),
+        insuranceExpiry: insuranceExpiry ? new Date(insuranceExpiry).getTime() : undefined,
+        nextServiceDate: nextServiceDate ? new Date(nextServiceDate).getTime() : undefined,
+        odometer: odometer !== '' ? Number(odometer) : undefined,
+        capacityLitres: capacityLitres !== '' ? Number(capacityLitres) : undefined,
+        notes: notes.trim(),
       };
 
       if (editingTruck) {
@@ -225,6 +258,9 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
               <thead>
                 <tr className="modern-tr">
                   <th className="modern-th text-left">Registration Plate</th>
+                  <th className="modern-th text-left">Driver</th>
+                  <th className="modern-th text-left">Insurance</th>
+                  <th className="modern-th text-left">Next Service</th>
                   <th className="modern-th text-left">Status</th>
                   <th className="modern-th text-left">Actions</th>
                 </tr>
@@ -250,6 +286,16 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
                           View Dashboard &rarr;
                         </button>
                       </div>
+                    </td>
+                    <td className="modern-td">
+                      <div className="text-sm font-semibold text-theme-text">{truck.driverName || '—'}</div>
+                      <div className="text-[10px] text-theme-text-muted">{truck.driverPhone || ''}</div>
+                    </td>
+                    <td className="modern-td text-xs">
+                      {truck.insuranceExpiry ? format(truck.insuranceExpiry, 'dd MMM yyyy') : '—'}
+                    </td>
+                    <td className="modern-td text-xs">
+                      {truck.nextServiceDate ? format(truck.nextServiceDate, 'dd MMM yyyy') : '—'}
                     </td>
                     <td className="modern-td">
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-2xs font-extrabold ${
@@ -340,6 +386,89 @@ export default function Trucks({ onNavigateToTruck }: TrucksProps) {
                   <option className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900" value="active">Active</option>
                   <option className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900" value="inactive">Inactive</option>
                 </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Driver Name</label>
+                  <input
+                    type="text"
+                    value={driverName}
+                    onChange={(e) => setDriverName(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="Driver"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Driver Phone</label>
+                  <input
+                    type="text"
+                    value={driverPhone}
+                    onChange={(e) => setDriverPhone(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="07xx xxx xxx"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Driver Licence</label>
+                  <input
+                    type="text"
+                    value={driverLicence}
+                    onChange={(e) => setDriverLicence(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="Licence no."
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Odometer (KM)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={odometer}
+                    onChange={(e) => setOdometer(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Insurance Expiry</label>
+                  <input
+                    type="date"
+                    value={insuranceExpiry}
+                    onChange={(e) => setInsuranceExpiry(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Next Service</label>
+                  <input
+                    type="date"
+                    value={nextServiceDate}
+                    onChange={(e) => setNextServiceDate(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Capacity (L)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={capacityLitres}
+                    onChange={(e) => setCapacityLitres(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="0"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">Notes</label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-2 glass-panel border border-theme-border rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="Optional"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-4 border-t border-theme-border">

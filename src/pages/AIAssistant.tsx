@@ -20,13 +20,13 @@ import { collection, getDocs, query, limit, orderBy } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useAuth } from '../lib/auth';
 import { 
-  createFleetExpense, 
   createDelivery, 
   createPayment, 
   createTruck, 
   createCustomer, 
   updateCustomer 
 } from '../lib/db';
+import { createFleetExpenseWithLedger } from '../lib/fleetLedger';
 import { addFuelRate } from '../lib/operationsDb';
 import { formatCurrency } from '../lib/utils';
 import ReactMarkdown from 'react-markdown';
@@ -53,10 +53,10 @@ interface Message {
 
 const QUICK_PROMPTS = [
   { label: '📊 Pull Business Overview', prompt: 'Please pull a full executive data summary for our business right now: total debtors, fleet consumption, recent deliveries, and active trucks.' },
-  { label: '🚛 Pull Fleet Fueling Breakdown', prompt: 'Pull our fleet fueling data: breakdown by truck, product spend (Diesel, Engine Oil, Greasing, Brake Fluid), and recent transactions.' },
+  { label: '🚛 Pull Fleet Expense Breakdown', prompt: 'Pull our fleet expense data: breakdown by truck, product spend (Diesel, Engine Oil, Greasing, Brake Fluid), and recent transactions.' },
   { label: '💰 Who Owes Us Money?', prompt: 'Pull data on all customers with outstanding debt balances, showing credit limits and amount owed.' },
   { label: '⛽ Recent Fuel Deliveries', prompt: 'Pull our recent fuel deliveries with customer names, litres delivered, rates, and total amounts.' },
-  { label: '⚡ Log Fleet Fueling', prompt: 'Log 55L of Diesel for truck KDE 179Y at Loruk - Ndalu at rate 219.50 KES.' }
+  { label: '⚡ Log Fleet Expense', prompt: 'Log 55L of Diesel for truck KDE 179Y at Loruk - Ndalu at rate 219.50 KES.' }
 ];
 
 export default function AIAssistant() {
@@ -295,16 +295,18 @@ export default function AIAssistant() {
 
       switch (action.actionType) {
         case 'log_fleet_expense': {
-          const docId = await createFleetExpense({
+          const docId = await createFleetExpenseWithLedger({
             carRegistration: p.carRegistration,
             amount: Number(p.amount) || 0,
             date: p.date ? new Date(p.date).getTime() : Date.now(),
             station: p.station || 'Loruk - Ndalu',
             product: p.product || 'Diesel',
+            category: p.category || 'fuel',
+            notes: p.notes || '',
             litres: p.litres ? Number(p.litres) : undefined,
             rate: p.rate ? Number(p.rate) : undefined,
             createdBy: userEmail
-          });
+          }, userEmail);
 
           setMessages(prev => prev.map(m => {
             if (m.id === msgId && m.action) {
@@ -503,7 +505,7 @@ export default function AIAssistant() {
                 Live Read / Write
               </span>
             </div>
-            <p className="text-xs text-slate-400">Direct integration with Firestore database, fleet fueling, and wholesale accounts</p>
+            <p className="text-xs text-slate-400">Direct integration with Firestore database, fleet expenses, and wholesale accounts</p>
           </div>
         </div>
 

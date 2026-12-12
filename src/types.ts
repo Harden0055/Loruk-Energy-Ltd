@@ -25,6 +25,13 @@ export interface Customer {
   openingBalanceType?: 'arrears' | 'advance';
   /** Profit margin in KES per litre; applied retroactively to all of this customer's deliveries (litres × margin). */
   profitMargin?: number;
+  /**
+   * How fleet fuelling at this customer's station is handled:
+   * - 'ledger' (default): post an automatic credit memo to this customer's ledger.
+   * - 'deliveries': keep it out of the ledger and combine it with deliveries
+   *   in the fleet report (used for Gel-Kapenguria and Gel-Bungoma).
+   */
+  fleetFuellingMode?: 'ledger' | 'deliveries';
 }
 
 export interface Delivery {
@@ -172,6 +179,10 @@ export interface Adjustment {
   createdAt?: number;
   updatedBy: string;
   actionType: 'create' | 'update' | 'delete';
+  /** Set for memos generated automatically from a fleet expense. */
+  sourceType?: 'fleet' | 'manual';
+  /** Fleet expense id that generated this memo (when sourceType is 'fleet'). */
+  sourceId?: string;
 }
 
 export interface PumpReading {
@@ -217,6 +228,15 @@ export interface StationReport {
 
 export type FleetProduct = 'Diesel' | 'Premium' | 'Engine Oil' | 'Brake Fluid' | 'Greasing';
 
+/** Why the logistics company spent money on a truck. */
+export type FleetExpenseCategory =
+  | 'fuel'
+  | 'insurance'
+  | 'loan'
+  | 'maintenance'
+  | 'driver-salary'
+  | 'other';
+
 export interface FleetExpense {
   id: string;
   carRegistration: string;
@@ -229,6 +249,17 @@ export interface FleetExpense {
   product?: FleetProduct | string;
   receiptImage?: string;
   receiptText?: string;
+  /** Expense category. Older records with no category are fuel. */
+  category?: FleetExpenseCategory;
+  notes?: string;
+  /** Customer credited for fleet fuelling at their station (when ledger mode is on). */
+  customerId?: string;
+  customerStationId?: string;
+  /** Auto-generated credit memo for this expense. */
+  adjustmentId?: string;
+  /** Whether this expense was posted to the customer ledger or kept in the fleet report only. */
+  ledgerMode?: 'ledger' | 'deliveries';
+  driverName?: string;
 }
 
 export interface UserProfile {
@@ -491,6 +522,14 @@ export interface Truck {
   status: 'active' | 'inactive';
   createdAt: number;
   updatedAt?: number;
+  driverName?: string;
+  driverPhone?: string;
+  driverLicence?: string;
+  insuranceExpiry?: number;
+  nextServiceDate?: number;
+  odometer?: number;
+  capacityLitres?: number;
+  notes?: string;
 }
 
 

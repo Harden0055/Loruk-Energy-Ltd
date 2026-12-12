@@ -319,8 +319,8 @@ export default function Dashboard({
       partyId: e.carRegistration,
       isCustomer: false,
       isTruck: true,
-      title: 'Fleet Fueling',
-      detail: e.station ? `${e.station} Station` : 'Internal Fleet Fuel',
+      title: 'Fleet Expense',
+      detail: e.station ? `${e.station} Station` : 'Fleet fuelling',
       litres: e.litres || 0,
       amount: e.amount || 0,
       station: e.station || 'Station',
@@ -380,7 +380,7 @@ export default function Dashboard({
           color={outstandingBalanceColor} 
         />
         <MetricCard 
-          title="Total Fleet Fueling" 
+          title="Total Fleet Spend" 
           value={formatCurrency(totalFleetExpenses)} 
           icon={TrendingUp} 
           color="text-indigo-400" 
@@ -665,12 +665,12 @@ export default function Dashboard({
                 className="w-2 h-2 rounded-full shadow-sm"
                 style={{ backgroundColor: activeConfig.tertiaryColor, boxShadow: `0 0 8px ${activeConfig.tertiaryColor}` }}
               />
-              Fleet Fueling Comparison
+              Fleet Expense Comparison
             </h2>
           </div>
           <div className="h-[220px] w-full text-xs relative overflow-hidden">
              {fleetExpensesSummary.length === 0 ? (
-               <div className="text-center text-sm text-[#71717A] py-8">No fleet fueling logged yet.</div>
+               <div className="text-center text-sm text-[#71717A] py-8">No fleet expenses logged yet.</div>
              ) : (
                <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                  <BarChart data={fleetExpensesSummary} layout="vertical" margin={{ left: 10, right: 10, top: 0, bottom: 0 }}>
@@ -706,7 +706,7 @@ export default function Dashboard({
                   LIVE STREAM
                 </span>
               </h2>
-              <p className="text-xs text-gray-400">Real-time deliveries, payments, and fleet fueling</p>
+              <p className="text-xs text-gray-400">Real-time deliveries, payments and fleet expenses</p>
             </div>
           </div>
 
@@ -750,7 +750,7 @@ export default function Dashboard({
                   : 'text-gray-400 hover:text-white hover:bg-white/5'
               }`}
             >
-              Fleet Fueling ({counts.fleet})
+              Fleet Expenses ({counts.fleet})
             </button>
           </div>
         </div>

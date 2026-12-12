@@ -1035,7 +1035,7 @@ export default function Stations({ onNavigateToStation, onNavigateToCustomerStat
               <div className="space-y-2">
                 <h3 className="font-bold text-lg text-gray-900 dark:text-white">Delete Station?</h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 max-w-xs mx-auto">
-                  Are you absolutely sure you want to delete <strong className="text-gray-800 dark:text-gray-200">{deletingStation.name}</strong>? This removes the station from delivery, fleet fueling and customer records. This action cannot be undone.
+                  Are you absolutely sure you want to delete <strong className="text-gray-800 dark:text-gray-200">{deletingStation.name}</strong>? This removes the station from delivery, fleet expenses and customer records. This action cannot be undone.
                 </p>
               </div>
 
@@ -1082,7 +1082,7 @@ export default function Stations({ onNavigateToStation, onNavigateToCustomerStat
               )}
 
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Pick the station to keep, then the duplicate to absorb. Fleet fueling logs and deliveries from the duplicate are moved to the kept station.
+                Pick the station to keep, then the duplicate to absorb. Fleet expense logs and deliveries from the duplicate are moved to the kept station.
               </p>
 
               <div className="space-y-2">

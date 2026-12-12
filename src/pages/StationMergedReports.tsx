@@ -1,15 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useStations } from '../lib/operationsDb';
-import { useDeliveries, useFleetExpenses } from '../lib/db';
+import { useCustomerStations, useDeliveries, useFleetExpenses } from '../lib/db';
 import { format } from 'date-fns';
 import {
   ArrowRight,
   Building2,
-  CarFront,
   Truck,
   Search,
   Layers,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 
 const normalise = (v?: string | null) =>
@@ -22,6 +22,7 @@ const normalise = (v?: string | null) =>
  */
 export default function StationMergedReports() {
   const { stations, loading } = useStations();
+  const { stations: customerStations = [] } = useCustomerStations();
   const { deliveries = [] } = useDeliveries();
   const { expenses: fleetExpenses = [] } = useFleetExpenses();
   const [search, setSearch] = useState('');
@@ -34,11 +35,29 @@ export default function StationMergedReports() {
         if (n) aliases.add(n);
       });
 
+      const linkedCustomerStation = customerStations.find(
+        (cs) => cs.customerId === station.customerId && aliases.has(normalise(cs.name))
+      );
+      const stationMargin = station.margin || linkedCustomerStation?.profitMargin || 0;
+
       const stationFuel = fleetExpenses.filter((f) => aliases.has(normalise(f.station)));
+      const stationDeliveries = deliveries.filter((d) => {
+        if (d.stationId && d.stationId === station.id) return true;
+        const name = normalise(d.stationName);
+        return Boolean(name) && aliases.has(name);
+      });
 
       const dispensedLitres = stationFuel.reduce((s, f) => s + (f.litres || 0), 0);
       const dispensedValue = stationFuel.reduce((s, f) => s + (f.amount || 0), 0);
       const trucks = new Set(stationFuel.map((f) => f.carRegistration)).size;
+
+      const deliveredLitres = stationDeliveries.reduce((s, d) => s + (d.litres || 0), 0);
+      const deliveredValue = stationDeliveries.reduce((s, d) => s + (d.totalAmount || 0), 0);
+      const deliveryProfit = stationDeliveries.reduce((s, d) => {
+        const margin =
+          customerStations.find((cs) => cs.id === d.stationId)?.profitMargin ?? stationMargin;
+        return s + (d.litres || 0) * margin;
+      }, 0);
 
       return {
         id: station.id || station.name,
@@ -49,9 +68,13 @@ export default function StationMergedReports() {
         dispensedValue,
         trucks,
         transactions: stationFuel.length,
+        deliveredLitres,
+        deliveredValue,
+        deliveryProfit,
+        payable: deliveryProfit - dispensedValue,
       };
     });
-  }, [stations, fleetExpenses]);
+  }, [stations, customerStations, deliveries, fleetExpenses]);
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -69,6 +92,9 @@ export default function StationMergedReports() {
       value: rows.reduce((s, r) => s + r.dispensedValue, 0),
       trucks: rows.reduce((s, r) => s + r.trucks, 0),
       deliveries: deliveries.length,
+      deliveredValue: rows.reduce((s, r) => s + r.deliveredValue, 0),
+      deliveryProfit: rows.reduce((s, r) => s + r.deliveryProfit, 0),
+      payable: rows.reduce((s, r) => s + r.payable, 0),
     }),
     [rows, deliveries.length]
   );
@@ -84,9 +110,9 @@ export default function StationMergedReports() {
               <Layers className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl font-black tracking-tight">Merged Delivery & Consumption</h1>
+              <h1 className="text-xl font-black tracking-tight">Merged Delivery &amp; Fleet</h1>
               <p className="text-xs text-theme-text-muted">
-                Incoming fuel deliveries reconciled against fleet fuelling per station
+                Deliveries and fleet expenses by station
               </p>
             </div>
           </div>
@@ -104,9 +130,9 @@ export default function StationMergedReports() {
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <SummaryCard label="Stations" value={String(rows.length)} icon={<Building2 className="w-4 h-4" />} tone="violet" />
-        <SummaryCard label="Total Dispensed" value={`${money(totals.litres)} L`} icon={<TrendingUp className="w-4 h-4" />} tone="green" />
-        <SummaryCard label="Dispensed Value" value={`Ksh ${money(totals.value)}`} icon={<ArrowRight className="w-4 h-4" />} tone="violet" />
-        <SummaryCard label="Trucks Fuelled" value={String(totals.trucks)} icon={<CarFront className="w-4 h-4" />} tone="green" />
+        <SummaryCard label="Deliveries" value={`Ksh ${money(totals.deliveredValue)}`} icon={<TrendingUp className="w-4 h-4" />} tone="green" />
+        <SummaryCard label="Fleet Spend" value={`Ksh ${money(totals.value)}`} icon={<Truck className="w-4 h-4" />} tone="violet" />
+        <SummaryCard label="Payable to Trucks" value={`Ksh ${money(totals.payable)}`} icon={<Wallet className="w-4 h-4" />} tone="green" />
       </div>
 
       <div className="glass-panel border border-theme-border rounded-xl overflow-hidden">
@@ -116,22 +142,23 @@ export default function StationMergedReports() {
               <tr className="modern-tr">
                 <th className="modern-th">Station</th>
                 <th className="modern-th">Code</th>
-                <th className="modern-th text-right">Transactions</th>
                 <th className="modern-th text-right">Trucks</th>
-                <th className="modern-th text-right">Litres Dispensed</th>
-                <th className="modern-th text-right">Value (Ksh)</th>
+                <th className="modern-th text-right">Deliveries (Ksh)</th>
+                <th className="modern-th text-right">Profit (Ksh)</th>
+                <th className="modern-th text-right">Fleet Spend (Ksh)</th>
+                <th className="modern-th text-right">Payable (Ksh)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-theme-border text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-theme-text-muted text-sm">
+                  <td colSpan={7} className="px-6 py-12 text-center text-theme-text-muted text-sm">
                     Loading…
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-theme-text-muted text-sm">
+                  <td colSpan={7} className="px-6 py-12 text-center text-theme-text-muted text-sm">
                     No stations found.
                   </td>
                 </tr>
@@ -145,11 +172,12 @@ export default function StationMergedReports() {
                       </div>
                     </td>
                     <td className="modern-td font-mono text-xs text-theme-text-muted">{r.code || '—'}</td>
-                    <td className="modern-td text-right font-mono">{r.transactions}</td>
                     <td className="modern-td text-right font-mono">{r.trucks}</td>
-                    <td className="modern-td text-right font-mono font-bold">{money(r.dispensedLitres)} L</td>
-                    <td className="modern-td text-right font-mono font-bold text-emerald-400">
-                      {money(r.dispensedValue)}
+                    <td className="modern-td text-right font-mono">{money(r.deliveredValue)}</td>
+                    <td className="modern-td text-right font-mono">{money(r.deliveryProfit)}</td>
+                    <td className="modern-td text-right font-mono text-amber-300">{money(r.dispensedValue)}</td>
+                    <td className={`modern-td text-right font-mono font-bold ${r.payable >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {money(r.payable)}
                     </td>
                   </tr>
                 ))
@@ -158,14 +186,20 @@ export default function StationMergedReports() {
             {filtered.length > 0 && (
               <tfoot>
                 <tr className="bg-violet-500/[0.08] border-t-2 border-violet-500/30">
-                  <td className="px-4 py-3 text-xs font-black uppercase tracking-wider text-violet-300" colSpan={4}>
+                  <td className="px-4 py-3 text-xs font-black uppercase tracking-wider text-violet-300" colSpan={3}>
                     Grand Total
                   </td>
                   <td className="px-4 py-3 text-right font-mono font-black text-violet-300">
-                    {money(totals.litres)} L
+                    {money(totals.deliveredValue)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono font-black text-violet-300">
+                    {money(totals.deliveryProfit)}
                   </td>
                   <td className="px-4 py-3 text-right font-mono font-black text-violet-300">
                     {money(totals.value)}
+                  </td>
+                  <td className={`px-4 py-3 text-right font-mono font-black ${totals.payable >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                    {money(totals.payable)}
                   </td>
                 </tr>
               </tfoot>

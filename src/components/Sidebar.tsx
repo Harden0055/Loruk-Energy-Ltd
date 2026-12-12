@@ -189,12 +189,12 @@ export default function Sidebar({
     },
     { 
       id: 'fleet', 
-      label: 'Fleet Fueling', 
-      icon: CarFront,
+      label: 'Fleet Expenses', 
+      icon: Truck,
       subPages: [
-        { id: 'fleet-all', label: 'Fleet Dispense Matrix', icon: CarFront, page: 'fleet' },
-        { id: 'fleet-direct', label: 'Direct Truck Fueling', icon: Fuel, page: 'fleet', params: { action: 'dispense' } },
-        { id: 'fleet-logs', label: 'Fleet Consumption Logs', icon: History, page: 'fleet' },
+        { id: 'fleet-all', label: 'Truck Expense Matrix', icon: Truck, page: 'fleet' },
+        { id: 'fleet-direct', label: 'Direct Truck Fuelling', icon: Fuel, page: 'fleet', params: { action: 'dispense' } },
+        { id: 'fleet-logs', label: 'Fleet Expense Logs', icon: History, page: 'fleet' },
       ]
     },
     { 

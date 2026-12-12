@@ -4,6 +4,7 @@ import { formatCurrency, parseDateToTimestamp, formatReportDate } from '../lib/u
 import { Search, Plus, Trash2, Pencil, AlertTriangle, X, ArrowUpDown, Eye, Truck, Download, RefreshCw, Check, MapPin, Users, Fuel, Coins, TrendingUp, Scale, FileText, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { Customer, CustomerStation } from '../types';
 import { stationNameMatches } from '../lib/stationSeed';
+import { customerFleetMode } from '../lib/fleetLedger';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
@@ -1088,6 +1089,7 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
     openingBalance: '',
     openingBalanceType: 'arrears',
     profitMargin: '',
+    fleetLedger: true,
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1155,6 +1157,7 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
         openingBalance: opBal,
         openingBalanceType: form.openingBalanceType as 'arrears' | 'advance',
         profitMargin: Number(form.profitMargin) || 0,
+        fleetFuellingMode: form.fleetLedger ? 'ledger' : 'deliveries',
         updatedBy: user?.email || 'system',
         actionType: 'create'
       });
@@ -1294,6 +1297,21 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
               <p className="text-xs text-gray-500 mt-1">Applied to all of this customer's deliveries (dated back): litres × margin.</p>
             </div>
 
+            <label className="flex items-start gap-3 rounded-lg border border-theme-border bg-sky-500/[0.03] p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.fleetLedger}
+                onChange={e => setForm({ ...form, fleetLedger: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-theme-border text-sky-500 focus:ring-sky-500 cursor-pointer"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-sky-200">Record fleet fuelling in this customer's ledger</span>
+                <span className="block text-[11px] text-gray-500 mt-0.5">
+                  When checked, fuelling and expenses at this customer's stations post a credit memo to their statement. When unchecked, they are only combined with deliveries in the fleet report.
+                </span>
+              </span>
+            </label>
+
             {/* Filling Stations (queued until the customer is saved) */}
             <div className="border border-theme-border rounded-lg p-3 space-y-2.5 bg-sky-500/[0.02]">
               <div className="flex items-center justify-between">
@@ -1403,6 +1421,7 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
     openingBalanceType: customer.openingBalanceType || 'arrears',
     status: customer.status || 'active',
     profitMargin: customer.profitMargin?.toString() || '0',
+    fleetLedger: customerFleetMode(customer) === 'ledger',
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1490,6 +1509,7 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
         openingBalance: newOpeningBalance,
         openingBalanceType: newType as 'arrears' | 'advance',
         profitMargin: Number(form.profitMargin) || 0,
+        fleetFuellingMode: form.fleetLedger ? 'ledger' : 'deliveries',
       }, {
          balance: balanceDiff,
       });
@@ -1610,6 +1630,20 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
               />
               <p className="text-xs text-gray-500 mt-1">Applied to all of this customer's deliveries (dated back): litres × margin.</p>
             </div>
+            <label className="flex items-start gap-3 rounded-lg border border-theme-border bg-sky-500/[0.03] p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.fleetLedger}
+                onChange={e => setForm({ ...form, fleetLedger: e.target.checked })}
+                className="mt-0.5 h-4 w-4 rounded border-theme-border text-sky-500 focus:ring-sky-500 cursor-pointer"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-sky-200">Record fleet fuelling in this customer's ledger</span>
+                <span className="block text-[11px] text-gray-500 mt-0.5">
+                  When checked, fuelling and expenses at this customer's stations post a credit memo to their statement. When unchecked, they are only combined with deliveries in the fleet report.
+                </span>
+              </span>
+            </label>
             <div>
               <label className="block text-sm font-semibold text-sky-300 mb-1.5">Status *</label>
               <select 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useAuth } from '../lib/auth';
-import { useFleetExpenses, createFleetExpense, deleteFleetExpense, updateFleetExpense, useTrucks, useCustomerStations } from '../lib/db';
+import { useFleetExpenses, useCustomers, useTrucks, useCustomerStations } from '../lib/db';
 import { formatCurrency, getStationColor, formatReportDate } from '../lib/utils';
 import { formatProductLabel } from '../lib/productCatalog';
 import { format } from 'date-fns';
@@ -8,7 +8,18 @@ import { Plus, Trash2, Download, Bot, Pencil, Truck, Paperclip, Copy, Check } fr
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import AIInputModal from '../components/AIInputModal';
-import { FleetExpense } from '../types';
+import { FleetExpense, FleetExpenseCategory } from '../types';
+import {
+  FLEET_EXPENSE_CATEGORIES,
+  customerFleetMode,
+  deleteFleetExpenseWithLedger,
+  fleetCategory,
+  fleetCategoryLabel,
+  createFleetExpenseWithLedger,
+  updateFleetExpenseWithLedger,
+  postFleetExpenseToLedger,
+  resolveFleetLedgerTarget
+} from '../lib/fleetLedger';
 import { ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
@@ -37,6 +48,7 @@ export default function Fleet({
   const { user } = useAuth();
   const { expenses, loading } = useFleetExpenses();
   const { trucks } = useTrucks();
+  const { customers } = useCustomers();
 
   const CAR_REGISTRATIONS = useMemo(() => {
     const regs = trucks.length > 0 ? trucks.map(t => t.registration.trim()) : FALLBACK_REGISTRATIONS;
@@ -126,12 +138,26 @@ export default function Fleet({
       setStation(STATIONS[0]);
     }
   }, [STATIONS, station]);
+
+  // Which customer (if any) owns the selected station, and how fleet spending
+  // at that station must be handled: posted to their ledger or reported only.
+  const ledgerContext = useMemo(
+    () => ({ customers, customerStations, stations }),
+    [customers, customerStations, stations]
+  );
+  const ledgerTarget = useMemo(
+    () => resolveFleetLedgerTarget(station, ledgerContext),
+    [station, ledgerContext]
+  );
+  const ledgerMode = ledgerTarget ? customerFleetMode(ledgerTarget.customer) : undefined;
   const [amount, setAmount] = useState('');
   const [litres, setLitres] = useState('');
   const [rate, setRate] = useState('');
   const [date, setDate] = useState(() => {
     return localStorage.getItem('fleet_last_entered_date') || format(new Date(), 'yyyy-MM-dd');
   });
+  const [category, setCategory] = useState<FleetExpenseCategory>('fuel');
+  const [notes, setNotes] = useState('');
 
   useEffect(() => {
     if (isAdding && carReg && station) {
@@ -351,14 +377,17 @@ export default function Fleet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || isNaN(Number(amount))) return;
+    const userEmail = user?.email || 'Unknown';
     try {
-      const data: any = {
-        carRegistration: carReg, 
-        station, 
+      const data: Partial<FleetExpense> & { carRegistration: string; station: string; amount: number; date: number; createdBy: string } = {
+        carRegistration: carReg,
+        station,
         product: product || 'Diesel',
-        amount: Number(amount), 
-        date: new Date(date).getTime(), 
-        createdBy: user?.email || 'Unknown'
+        amount: Number(amount),
+        date: new Date(date).getTime(),
+        createdBy: userEmail,
+        category,
+        notes: notes.trim()
       };
       if (receiptImage) data.receiptImage = receiptImage;
       if (receiptText.trim()) data.receiptText = receiptText.trim();
@@ -368,15 +397,23 @@ export default function Fleet({
       } else if (litres && Number(litres) > 0 && amount && Number(amount) > 0) {
         data.rate = Number((Number(amount) / Number(litres)).toFixed(2));
       }
-      
-      if (editingExpenseId) await updateFleetExpense(editingExpenseId, data);
-      else await createFleetExpense(data);
+
+      if (editingExpenseId) {
+        const existing = expenses.find(exp => exp.id === editingExpenseId);
+        if (existing) {
+          await updateFleetExpenseWithLedger(editingExpenseId, data, existing, userEmail, ledgerContext);
+        }
+      } else {
+        await createFleetExpenseWithLedger(data as Omit<FleetExpense, 'id'>, userEmail, ledgerContext);
+      }
       setIsAdding(false);
       setEditingExpenseId(null);
-      setAmount(''); 
-      setLitres(''); 
+      setAmount('');
+      setLitres('');
       setRate('');
       setProduct('Diesel');
+      setCategory('fuel');
+      setNotes('');
       setReceiptImage(null);
       setReceiptText('');
       // Keep static date so user can record multiple expenses on the same date without it resetting!
@@ -386,12 +423,21 @@ export default function Fleet({
     }
   };
 
+  const handlePostToLedger = async (expense: FleetExpense) => {
+    try {
+      await postFleetExpenseToLedger(expense, user?.email || 'Unknown', ledgerContext);
+    } catch (err) {
+      console.error(err);
+      alert('Could not post the credit memo: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
   const generatePDF = async () => {
     const doc = new jsPDF();
 
     let currentY = await setupPdfHeader({
       doc,
-      title: 'FLEET FUELING REPORT',
+      title: 'FLEET EXPENSES REPORT',
       leftBoxLines: [
         'Loruk Energy Limited',
         selectedStation === 'all' ? 'T/A Fleet Operations' : `T/A ${selectedStation}`,
@@ -411,6 +457,7 @@ export default function Fleet({
     const carLitres: Record<string, number> = {};
     const stationTotals: Record<string, number> = {};
     const productTotals: Record<string, number> = {};
+    const categoryTotals: Record<string, number> = {};
     filteredExpenses.forEach(e => {
       carTotals[e.carRegistration] = (carTotals[e.carRegistration] || 0) + e.amount;
       carLitres[e.carRegistration] = (carLitres[e.carRegistration] || 0) + (e.litres || 0);
@@ -419,6 +466,8 @@ export default function Fleet({
       }
       const prod = e.product || 'Diesel';
       productTotals[prod] = (productTotals[prod] || 0) + e.amount;
+      const cat = fleetCategoryLabel(e.category);
+      categoryTotals[cat] = (categoryTotals[cat] || 0) + e.amount;
     });
 
     // Small elegant box for total
@@ -431,7 +480,7 @@ export default function Fleet({
     doc.setFontSize(9.5);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(60, 60, 60);
-    doc.text('Total Amount Fueled:', 18, currentY + 9);
+    doc.text('Total Amount:', 18, currentY + 9);
     
     // Value
     doc.setFont("helvetica", "bold");
@@ -461,6 +510,22 @@ export default function Fleet({
       .sort(([, a], [, b]) => b - a)
       .forEach(([prod, amt]) => {
         doc.text(`${prod}: ${formatCurrency(amt)}`, 14, currentY);
+        currentY += 6;
+      });
+
+    currentY += 2;
+
+    // Summary block by Expense Type
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    doc.text('Summary by Expense Type:', 14, currentY);
+    doc.setFont("helvetica", "normal");
+    currentY += 6;
+
+    Object.entries(categoryTotals)
+      .sort(([, a], [, b]) => b - a)
+      .forEach(([cat, amt]) => {
+        doc.text(`${cat}: ${formatCurrency(amt)}`, 14, currentY);
         currentY += 6;
       });
 
@@ -506,16 +571,17 @@ export default function Fleet({
       headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
       bodyStyles: { textColor: [0, 0, 0], lineWidth: 0.1, lineColor: [200, 200, 200] },
       footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: 'normal', lineWidth: 0.1, lineColor: [200, 200, 200] },
-      head: [['Date', 'Truck Reg', 'Station', 'Product', 'Litres / Qty', 'Amount']],
+      head: [['Date', 'Truck Reg', 'Station', 'Product', 'Type', 'Litres / Qty', 'Amount']],
       body: [...filteredExpenses].sort((a,b) => a.date - b.date).map(e => [
         format(e.date, 'MMM d, yyyy'), 
         e.carRegistration, 
         e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-', 
         formatProductLabel(e.product || 'Diesel'),
+        fleetCategoryLabel(e.category),
         e.litres ? `${e.litres} L` : '-',
         `${e.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KES`
       ]),
-      foot: [['', '', '', 'Total', `${totalLitres.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`, `${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KES`]],
+      foot: [['', '', '', '', 'Total', `${totalLitres.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L`, `${totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} KES`]],
     });
 
     // Footer section
@@ -527,11 +593,11 @@ export default function Fleet({
       'P.O BOX 342'
     );
 
-    doc.save(`fleet-fueling-${format(new Date(), 'yyyyMMdd')}.pdf`);
+    doc.save(`fleet-expenses-${format(new Date(), 'yyyyMMdd')}.pdf`);
   };
 
   const openExportDialog = () => {
-    const headers = ['Date', 'Truck Reg', 'Station', 'Product', 'Litres', 'Amount (KES)'];
+    const headers = ['Date', 'Truck Reg', 'Station', 'Product', 'Expense Type', 'Notes', 'Litres', 'Amount (KES)'];
     const rows = [...filteredExpenses]
       .sort((a, b) => a.date - b.date)
       .map(e => [
@@ -539,10 +605,12 @@ export default function Fleet({
         e.carRegistration,
         e.station ? (STATION_OPTIONS.find(opt => opt.value === e.station)?.label || e.station) : '-',
         formatProductLabel(e.product || 'Diesel'),
+        fleetCategoryLabel(e.category),
+        e.notes || '-',
         e.litres ? e.litres.toFixed(2) : '-',
         e.amount.toFixed(2)
       ]);
-    setExportData({ headers, rows, filename: `fleet-fueling-${format(new Date(), 'yyyy-MM-dd')}` });
+    setExportData({ headers, rows, filename: `fleet-expenses-${format(new Date(), 'yyyy-MM-dd')}` });
     setExportDialogOpen(true);
   };
 
@@ -594,8 +662,8 @@ export default function Fleet({
     <div className="space-y-3 font-sans">
       <div className="flex flex-wrap justify-between items-center gap-2">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-theme-text">Fleet Fueling</h2>
-          <p className="text-xs text-gray-500">Track fuel consumption logs</p>
+          <h2 className="text-xl font-bold tracking-tight text-theme-text">Fleet Fuelling &amp; Expenses</h2>
+          <p className="text-xs text-gray-500">Truck fuelling, repairs, insurance and logistics costs</p>
         </div>
         <div className="flex items-center gap-2">
           {onNavigate && (
@@ -618,6 +686,8 @@ export default function Fleet({
                 setLitres(''); 
                 setRate('');
                 setProduct('Diesel');
+                setCategory('fuel');
+                setNotes('');
                 // Keep static date intact
                 setCarReg(CAR_REGISTRATIONS[0] || '');
                 setStation(STATIONS[0] || '');
@@ -626,6 +696,8 @@ export default function Fleet({
                 setIsAdding(!isAdding);
                 if (!isAdding) {
                   setProduct('Diesel');
+                  setCategory('fuel');
+                  setNotes('');
                 }
               }
             }} 
@@ -771,6 +843,41 @@ export default function Fleet({
               <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Amount (KES)</label>
               <input type="number" required min="0" step="0.01" value={amount} onChange={(e) => handleAmountChange(e.target.value)} className="w-full px-2.5 py-1.5 glass-panel border border-theme-border rounded-md text-slate-200 font-semibold focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs font-mono" placeholder="Amount" />
             </div>
+            <div>
+              <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Expense Type</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as FleetExpenseCategory)}
+                className="w-full px-2.5 py-1.5 glass-panel border border-theme-border rounded-md text-slate-200 font-semibold focus:outline-none focus:ring-1 focus:ring-[#4338CA] text-xs"
+              >
+                {FLEET_EXPENSE_CATEGORIES.map(c => (
+                  <option key={`opt-cat-${c.value}`} value={c.value} className="bg-black text-slate-200">
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="col-span-2 sm:col-span-4 lg:col-span-8">
+              <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Description (optional)</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-2.5 py-1.5 glass-panel border border-theme-border rounded-md text-slate-200 focus:outline-none focus:ring-1 focus:ring-[#4338CA] text-xs"
+                placeholder="e.g. full service, tyre replacement, premium insurance"
+              />
+            </div>
+
+            {ledgerTarget && (
+              <div className="col-span-2 sm:col-span-4 lg:col-span-8 flex items-center gap-2 text-[11px] rounded-md border border-theme-border bg-white/[0.02] px-2.5 py-1.5">
+                <span className="font-semibold text-slate-300">Customer:</span>
+                <span className="font-bold text-[#4338CA]">{ledgerTarget.customer.name}</span>
+                <span className={`ml-auto px-2 py-0.5 rounded-full font-bold ${ledgerMode === 'ledger' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-300'}`}>
+                  {ledgerMode === 'ledger' ? 'Credited to customer ledger' : 'Combined with deliveries only'}
+                </span>
+              </div>
+            )}
 
             <div className="col-span-2 sm:col-span-4 lg:col-span-8 pt-1">
               <ReceiptProofUploader 
@@ -798,6 +905,8 @@ export default function Fleet({
                   setLitres(''); 
                   setRate('');
                   setProduct('Diesel');
+                  setCategory('fuel');
+                  setNotes('');
                   setReceiptImage(null);
                   setReceiptText('');
                   // Keep static date intact
@@ -937,11 +1046,11 @@ export default function Fleet({
         {/* Right Column: KPI Comparison Graph (Retained & Compact) */}
         <div className="lg:w-[380px] xl:w-[420px] glass-panel p-2.5 rounded-lg border border-theme-border flex flex-col justify-between">
           <h3 className="text-xs font-semibold text-gray-400 mb-1 flex items-center gap-1.5">
-             <Truck className="w-3.5 h-3.5 text-indigo-400" /> Fleet Fueling Comparison
+             <Truck className="w-3.5 h-3.5 text-indigo-400" /> Fleet Expense Comparison
           </h3>
           <div className="h-32 sm:h-36 w-full text-xs relative overflow-hidden">
              {fleetExpensesSummary.length === 0 ? (
-               <div className="text-center text-xs text-gray-400 py-6">No fleet fueling logs yet.</div>
+               <div className="text-center text-xs text-gray-400 py-6">No fleet expense logs yet.</div>
              ) : (
                <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
                  <BarChart data={fleetExpensesSummary} layout="vertical" margin={{ left: 5, right: 10, top: 0, bottom: 0 }}>
@@ -1045,6 +1154,7 @@ export default function Fleet({
               <th className="modern-th">Truck</th>
               <th className="modern-th">Station</th>
               <th className="modern-th">Product</th>
+              <th className="modern-th">Type</th>
               <th className="modern-th">Litres / Qty</th>
               <th className="modern-th">Amount</th>
               <th className="modern-th">Actions</th>
@@ -1072,10 +1182,46 @@ export default function Fleet({
                     {formatProductLabel(e.product || 'Diesel')}
                   </span>
                 </td>
+                <td className="modern-td">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/5 text-slate-300 border border-white/10">
+                    {fleetCategoryLabel(e.category)}
+                  </span>
+                </td>
                 <td className="modern-td">{e.litres ? `${e.litres.toLocaleString()} L` : '-'}</td>
                 <td className="modern-td !text-[#4338CA] font-mono font-bold text-base">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span>{formatCurrency(e.amount)}</span>
+                    {e.customerId && (
+                      <span
+                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                          e.ledgerMode === 'deliveries'
+                            ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                            : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        }`}
+                        title={
+                          e.ledgerMode === 'deliveries'
+                            ? 'Combined with deliveries in reports only (no ledger memo)'
+                            : 'Posted to the customer ledger as a credit memo'
+                        }
+                      >
+                        {e.ledgerMode === 'deliveries'
+                          ? 'Report only'
+                          : `CM → ${customers.find(c => c.id === e.customerId)?.name || 'Customer'}`}
+                      </span>
+                    )}
+                    {!e.adjustmentId && e.ledgerMode !== 'deliveries' && (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          handlePostToLedger(e);
+                        }}
+                        className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 transition-colors cursor-pointer"
+                        title="Post this expense to the customer ledger as a credit memo"
+                      >
+                        Post CM
+                      </button>
+                    )}
                     {(e.receiptImage || e.receiptText) && (
                       <button
                         type="button"
@@ -1088,7 +1234,7 @@ export default function Fleet({
                             receiptImage: e.receiptImage,
                             receiptText: e.receiptText,
                             entityName: `${e.carRegistration} (${e.station || 'Fleet Station'})`,
-                            category: 'Fleet Fueling Expense'
+                            category: 'Fleet Expense'
                           });
                         }}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-[#4338CA]/20 text-[#818CF8] hover:bg-[#4338CA]/35 border border-[#4338CA]/40 transition-colors cursor-pointer shrink-0"
@@ -1127,6 +1273,8 @@ export default function Fleet({
                         setEditingExpenseId(e.id); 
                         setCarReg(e.carRegistration); 
                         setProduct(e.product || 'Diesel');
+                        setCategory(fleetCategory(e));
+                        setNotes(e.notes || '');
                         setAmount(e.amount.toString()); 
                         if (e.station) {
                           setStation(e.station);
@@ -1179,7 +1327,7 @@ export default function Fleet({
           <div className="glass-panel w-full max-w-sm rounded-xl shadow-2xl p-6 border border-gray-150 border-theme-border transform transition-all">
             <h3 className="text-lg font-bold text-gray-900 dark:text-blue-50 mb-2">Confirm Action</h3>
             <p className="text-sm text-gray-600 dark:text-gray-300 mb-6 leading-relaxed">
-              Are you sure you want to permanently delete this fleet fueling log?
+              Are you sure you want to permanently delete this fleet expense log?
             </p>
             <div className="flex justify-end gap-3">
               <button 
@@ -1195,7 +1343,10 @@ export default function Fleet({
                   if(!deleteDialog.id) return;
                   setIsDeleting(true);
                   try {
-                    await deleteFleetExpense(deleteDialog.id);
+                    const expense = expenses.find(exp => exp.id === deleteDialog.id);
+                    if (expense) {
+                      await deleteFleetExpenseWithLedger(expense);
+                    }
                   } catch (e) {
                     console.error(e);
                   } finally {
@@ -1239,8 +1390,8 @@ export default function Fleet({
         <ExportFormatDialog
           isOpen={exportDialogOpen}
           onClose={() => setExportDialogOpen(false)}
-          title="Export Fleet Fueling Report"
-          filename={exportData?.filename || 'fleet-fueling'}
+          title="Export Fleet Expenses Report"
+          filename={exportData?.filename || 'fleet-expenses'}
           onExport={handleExport}
         />
       )}

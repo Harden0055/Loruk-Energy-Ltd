@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { useFleetExpenses, useTrucks } from '../lib/db';
 import { formatCurrency } from '../lib/utils';
 import { format } from 'date-fns';
-import { CarFront, TrendingUp, Route, Gauge, Fuel, MapPin, Award, CheckCircle2, Download } from 'lucide-react';
+import { Truck, TrendingUp, Route, Gauge, Fuel, MapPin, Award, CheckCircle2, Download, ShieldCheck, User, Wrench, CalendarClock } from 'lucide-react';
+import { FLEET_EXPENSE_CATEGORIES, fleetCategory, fleetCategoryLabel } from '../lib/fleetLedger';
 import { 
   ResponsiveContainer, 
   BarChart, 
@@ -39,23 +40,51 @@ export default function TruckDashboard({
   const { expenses: allExpenses } = useFleetExpenses();
   const { trucks } = useTrucks();
   const [selectedProduct, setSelectedProduct] = useState<string>('all');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
   const CAR_REGISTRATIONS = useMemo(() => {
     return trucks.length > 0 ? trucks.map(t => t.registration) : FALLBACK_REGISTRATIONS;
   }, [trucks]);
+
+  const truck = useMemo(
+    () => trucks.find(t => t.registration === truckReg),
+    [trucks, truckReg]
+  );
 
   const expenses = useMemo(() => {
     return truckReg ? allExpenses.filter(e => e.carRegistration === truckReg) : allExpenses;
   }, [allExpenses, truckReg]);
 
   const displayedExpenses = useMemo(() => {
-    if (selectedProduct === 'all') return expenses;
-    const target = selectedProduct.toLowerCase().trim();
-    return expenses.filter(e => (e.product || 'Diesel').toLowerCase().trim() === target);
-  }, [expenses, selectedProduct]);
+    let result = expenses;
+    if (selectedProduct !== 'all') {
+      const target = selectedProduct.toLowerCase().trim();
+      result = result.filter(e => (e.product || 'Diesel').toLowerCase().trim() === target);
+    }
+    if (selectedCategory !== 'all') {
+      result = result.filter(e => fleetCategory(e) === selectedCategory);
+    }
+    return result;
+  }, [expenses, selectedProduct, selectedCategory]);
 
   const totalExpense = displayedExpenses.reduce((sum, e) => sum + e.amount, 0);
   const totalLitres = displayedExpenses.reduce((sum, e) => sum + (e.litres || 0), 0);
+  const fuelSpend = displayedExpenses
+    .filter(e => fleetCategory(e) === 'fuel')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const runningSpend = totalExpense - fuelSpend;
+
+  const categoryBreakdown = useMemo(() => {
+    return FLEET_EXPENSE_CATEGORIES.map(cat => {
+      const rows = displayedExpenses.filter(e => fleetCategory(e) === cat.value);
+      return {
+        value: cat.value,
+        label: cat.label,
+        amount: rows.reduce((sum, e) => sum + e.amount, 0),
+        count: rows.length
+      };
+    }).filter(row => row.count > 0).sort((a, b) => b.amount - a.amount);
+  }, [displayedExpenses]);
 
   // Per-station fuel consumption summary for this truck
   const stationFuelData = useMemo(() => {
@@ -148,7 +177,7 @@ export default function TruckDashboard({
               &larr; Back
             </button>
           )}
-          <h2 className="text-2xl font-bold tracking-tight text-theme-text">Truck Fleet Performance Dashboard</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-theme-text">Truck Dashboard</h2>
         </div>
         <button className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 cursor-pointer transition-colors shadow-sm">
            <Download className="w-4 h-4" /> Export Report
@@ -156,17 +185,52 @@ export default function TruckDashboard({
       </div>
       
        {/* Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        <div className="glass-panel border border-transparent hover:border-[#6366F1]/50 bg-[#4338CA]/[0.03] p-5 rounded-xl transition-colors">
-           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Total Spent</p>
-           <h3 className="text-2xl font-black font-mono text-[#4338CA] mt-2">{formatCurrency(totalExpense)}</h3>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="glass-panel border border-transparent hover:border-[#6366F1]/50 bg-[#4338CA]/[0.03] p-4 rounded-xl transition-colors">
+           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Total Spend</p>
+           <h3 className="text-xl font-black font-mono text-[#4338CA] mt-2">{formatCurrency(totalExpense)}</h3>
         </div>
-        <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-5 rounded-xl transition-colors">
-           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Total Litres</p>
-           <h3 className="text-2xl font-black font-mono text-[#059669] mt-2">{totalLitres.toLocaleString()} <span className="text-xs font-sans font-bold">L</span></h3>
+        <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-4 rounded-xl transition-colors">
+           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Fuel</p>
+           <h3 className="text-xl font-black font-mono text-[#059669] mt-2">{formatCurrency(fuelSpend)}</h3>
         </div>
-        <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-5 rounded-xl sm:col-span-2 lg:col-span-2 transition-colors">
-           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Fuel Consumed by Station</p>
+        <div className="glass-panel border border-transparent hover:border-amber-400/50 bg-amber-500/[0.03] p-4 rounded-xl transition-colors">
+           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Other Expenses</p>
+           <h3 className="text-xl font-black font-mono text-amber-300 mt-2">{formatCurrency(runningSpend)}</h3>
+        </div>
+        <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-4 rounded-xl transition-colors">
+           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Litres</p>
+           <h3 className="text-xl font-black font-mono text-[#059669] mt-2">{totalLitres.toLocaleString()} <span className="text-xs font-sans font-bold">L</span></h3>
+        </div>
+      </div>
+
+      {truck && (
+        <div className="glass-panel border border-theme-border rounded-xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-theme-text flex items-center gap-2">
+                <Truck className="w-4 h-4 text-[#4338CA]" /> {truck.registration}
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${truck.status === 'active' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-gray-500/15 text-gray-400'}`}>
+                  {truck.status === 'active' ? 'Active' : 'Inactive'}
+                </span>
+              </h3>
+              <p className="text-[11px] text-theme-text-muted mt-0.5">
+                {truck.driverName || 'No driver assigned'}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-2 text-xs">
+              <InfoPill icon={<User className="w-3.5 h-3.5" />} label="Driver" value={truck.driverName || '—'} />
+              <InfoPill icon={<MapPin className="w-3.5 h-3.5" />} label="Phone" value={truck.driverPhone || '—'} />
+              <InfoPill icon={<ShieldCheck className="w-3.5 h-3.5" />} label="Insurance" value={truck.insuranceExpiry ? format(truck.insuranceExpiry, 'dd MMM yyyy') : '—'} />
+              <InfoPill icon={<Wrench className="w-3.5 h-3.5" />} label="Next Service" value={truck.nextServiceDate ? format(truck.nextServiceDate, 'dd MMM yyyy') : '—'} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-4 rounded-xl lg:col-span-2">
+           <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Consumption by Station</p>
            {stationFuelData.length === 0 ? (
              <p className="text-xs text-theme-text-muted py-2">No fuel consumed yet.</p>
            ) : (
@@ -192,11 +256,26 @@ export default function TruckDashboard({
              </div>
            )}
         </div>
+        <div className="glass-panel border border-theme-border p-4 rounded-xl">
+          <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Expense Breakdown</p>
+          {categoryBreakdown.length === 0 ? (
+            <p className="text-xs text-theme-text-muted py-2">No expenses recorded.</p>
+          ) : (
+            <div className="space-y-2">
+              {categoryBreakdown.map(row => (
+                <div key={row.value} className="flex items-center justify-between text-xs">
+                  <span className="text-theme-text-muted">{row.label}</span>
+                  <span className="font-mono font-bold text-theme-text">{formatCurrency(row.amount)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-panel border border-[#4338CA]/30 p-5 rounded-xl">
-            <h3 className="font-bold text-lg mb-4 text-[#4338CA]">Fuel Spend by Truck</h3>
+            <h3 className="font-bold text-lg mb-4 text-[#4338CA]">Spend by Truck</h3>
             <div className="h-56 relative overflow-hidden" >
                 <ResponsiveContainer width="100%" height="100%"  minWidth={1} minHeight={1}>
                     <BarChart data={vehicleSpendData}>
@@ -216,7 +295,7 @@ export default function TruckDashboard({
             </div>
         </div>
         <div className="glass-panel border border-[#4338CA]/30 p-5 rounded-xl">
-            <h3 className="font-bold text-lg mb-4 text-[#059669]">Expenditure Trend</h3>
+            <h3 className="font-bold text-lg mb-4 text-[#059669]">Spend Trend</h3>
             <div className="h-56 relative overflow-hidden" >
                 <ResponsiveContainer width="100%" height="100%"  minWidth={1} minHeight={1}>
                     <AreaChart data={timelineChartData}>
@@ -236,7 +315,7 @@ export default function TruckDashboard({
        <div className="glass-panel rounded-xl border border-theme-border overflow-hidden mt-6 shadow-[0_0_15px_rgba(79, 70, 229,0.15)]">
         <div className="p-3.5 border-b border-theme-border flex flex-wrap items-center justify-between gap-3 bg-white/[0.02]">
           <div className="flex items-center gap-2">
-            <h3 className="font-bold text-base text-slate-200">Historic Fueling & Expenses</h3>
+            <h3 className="font-bold text-base text-slate-200">Expense History</h3>
             <span className="text-xs font-mono text-slate-400">
               ({displayedExpenses.length} {displayedExpenses.length === 1 ? 'log' : 'logs'})
             </span>
@@ -249,7 +328,25 @@ export default function TruckDashboard({
 
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center gap-1.5">
-              <label className="text-xs font-semibold text-slate-400">Filter by Product:</label>
+              <label className="text-xs font-semibold text-slate-400">Type:</label>
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="px-2.5 py-1 bg-black border border-theme-border rounded-lg text-xs font-bold text-slate-200 focus:outline-none focus:ring-1 focus:ring-[#4338CA] shadow-sm cursor-pointer"
+              >
+                <option value="all" className="bg-black text-slate-200">All Types ({expenses.length})</option>
+                {FLEET_EXPENSE_CATEGORIES.map(cat => {
+                  const count = expenses.filter(e => fleetCategory(e) === cat.value).length;
+                  return (
+                    <option key={`td-cat-${cat.value}`} value={cat.value} className="bg-black text-slate-200">
+                      {cat.label} ({count})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label className="text-xs font-semibold text-slate-400">Product:</label>
               <select
                 value={selectedProduct}
                 onChange={(e) => setSelectedProduct(e.target.value)}
@@ -267,41 +364,13 @@ export default function TruckDashboard({
               </select>
             </div>
 
-            <div className="hidden sm:flex items-center gap-1">
+            {(selectedProduct !== 'all' || selectedCategory !== 'all') && (
               <button
                 type="button"
-                onClick={() => setSelectedProduct('all')}
-                className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
-                  selectedProduct === 'all'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-theme-border'
-                }`}
-              >
-                All
-              </button>
-              {FLEET_PRODUCTS.map((p) => {
-                const isSelected = selectedProduct.toLowerCase().trim() === p.toLowerCase().trim();
-                return (
-                  <button
-                    key={`td-btn-${p}`}
-                    type="button"
-                    onClick={() => setSelectedProduct(isSelected ? 'all' : p)}
-                    className={`px-2 py-1 rounded text-[11px] font-bold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-theme-border'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                );
-              })}
-            </div>
-
-            {selectedProduct !== 'all' && (
-              <button
-                type="button"
-                onClick={() => setSelectedProduct('all')}
+                onClick={() => {
+                  setSelectedProduct('all');
+                  setSelectedCategory('all');
+                }}
                 className="text-[11px] text-slate-400 hover:text-white underline cursor-pointer ml-1"
               >
                 Reset
@@ -318,6 +387,7 @@ export default function TruckDashboard({
                 <th className="modern-th">Truck Reg</th>
                 <th className="modern-th">Station</th>
                 <th className="modern-th">Product</th>
+                <th className="modern-th">Type</th>
                 <th className="modern-th">Litres / Qty</th>
                 <th className="modern-th">Amount</th>
               </tr>
@@ -325,11 +395,14 @@ export default function TruckDashboard({
             <tbody className="divide-y divide-white/5">
               {displayedExpenses.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-sm text-slate-400">
-                    No transactions found for product <span className="font-bold text-indigo-300">"{selectedProduct}"</span>.
+                  <td colSpan={7} className="py-8 text-center text-sm text-slate-400">
+                    No expenses found for this filter.
                     <button
                       type="button"
-                      onClick={() => setSelectedProduct('all')}
+                      onClick={() => {
+                        setSelectedProduct('all');
+                        setSelectedCategory('all');
+                      }}
                       className="ml-2 text-indigo-400 hover:underline cursor-pointer font-semibold"
                     >
                       Clear filter
@@ -361,6 +434,14 @@ export default function TruckDashboard({
                           {e.product || 'Diesel'}
                         </span>
                       </td>
+                      <td className="modern-td">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/5 text-slate-300 border border-white/10">
+                          {fleetCategoryLabel(e.category)}
+                        </span>
+                        {e.notes && (
+                          <div className="text-[10px] text-slate-500 mt-1 truncate max-w-[180px]" title={e.notes}>{e.notes}</div>
+                        )}
+                      </td>
                       <td className="modern-td">{e.litres ? `${e.litres.toLocaleString()} ${e.product === 'Greasing' ? 'serv' : 'L'}` : '-'}</td>
                       <td className="modern-td">
                         <span className="!text-[#4338CA] font-mono font-bold text-base tabular-nums">{formatCurrency(e.amount)}</span>
@@ -373,6 +454,16 @@ export default function TruckDashboard({
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+function InfoPill({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-1.5 min-w-0">
+      <span className="text-theme-text-muted shrink-0">{icon}</span>
+      <span className="text-theme-text-muted">{label}:</span>
+      <span className="font-semibold text-theme-text truncate">{value}</span>
     </div>
   );
 }

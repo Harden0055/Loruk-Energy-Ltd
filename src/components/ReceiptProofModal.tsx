@@ -12,7 +12,7 @@ export interface ReceiptProofData {
   amount?: number;
   date?: number;
   subtitle?: string;
-  referenceType?: 'Payment' | 'Fleet Fueling' | 'Transaction';
+  referenceType?: 'Payment' | 'Fleet Expense' | 'Transaction';
   entityName?: string;
   category?: string;
 }
@@ -108,7 +108,7 @@ export default function ReceiptProofModal({ isOpen, onClose, proof }: ReceiptPro
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                {proof.subtitle || 'Verified proof of payment/fueling recorded in the system'}
+                {proof.subtitle || 'Verified proof of payment/receipt recorded in the system'}
               </p>
             </div>
           </div>
