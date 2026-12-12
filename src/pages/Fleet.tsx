@@ -11,6 +11,7 @@ import AIInputModal from '../components/AIInputModal';
 import { FleetExpense, FleetExpenseCategory } from '../types';
 import {
   FLEET_EXPENSE_CATEGORIES,
+  backfillFleetCreditMemos,
   customerFleetMode,
   deleteFleetExpenseWithLedger,
   fleetCategory,
@@ -20,6 +21,7 @@ import {
   postFleetExpenseToLedger,
   resolveFleetLedgerTarget
 } from '../lib/fleetLedger';
+import type { FleetBackfillResult } from '../lib/fleetLedger';
 import { ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
@@ -150,6 +152,20 @@ export default function Fleet({
     [station, ledgerContext]
   );
   const ledgerMode = ledgerTarget ? customerFleetMode(ledgerTarget.customer) : undefined;
+
+  // Historical expenses saved before automatic posting (or whose memo failed)
+  // still need a customer credit memo. Count them for the bulk-conversion banner.
+  const unlinkedLedgerExpenses = useMemo(
+    () =>
+      expenses.filter(expense => {
+        if (expense.adjustmentId) return false;
+        const target = resolveFleetLedgerTarget(expense.station, ledgerContext);
+        if (!target) return false;
+        return customerFleetMode(target.customer) === 'ledger';
+      }),
+    [expenses, ledgerContext]
+  );
+
   const [amount, setAmount] = useState('');
   const [litres, setLitres] = useState('');
   const [rate, setRate] = useState('');
@@ -233,6 +249,9 @@ export default function Fleet({
   const [deleteDialog, setDeleteDialog] = useState<{isOpen: boolean, id: string | null}>({ isOpen: false, id: null });
 
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showBackfillConfirm, setShowBackfillConfirm] = useState(false);
+  const [isBackfilling, setIsBackfilling] = useState(false);
+  const [backfillResult, setBackfillResult] = useState<FleetBackfillResult | null>(null);
   const [selectedCar, setSelectedCar] = useState<string>('all');
   const [selectedStation, setSelectedStation] = useState<string>('all');
   const [selectedProduct, setSelectedProduct] = useState<string>('all');
@@ -429,6 +448,24 @@ export default function Fleet({
     } catch (err) {
       console.error(err);
       alert('Could not post the credit memo: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleBackfillCreditMemos = async () => {
+    setIsBackfilling(true);
+    try {
+      const result = await backfillFleetCreditMemos(
+        user?.email || 'Unknown',
+        ledgerContext,
+        expenses
+      );
+      setBackfillResult(result);
+    } catch (err) {
+      console.error(err);
+      alert('Could not convert fleet expenses: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setIsBackfilling(false);
+      setShowBackfillConfirm(false);
     }
   };
 
@@ -707,6 +744,52 @@ export default function Fleet({
           </button>
         </div>
       </div>
+
+      {backfillResult && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-bold">Credit memo conversion complete</span>
+            <span>{backfillResult.posted} posted</span>
+            {backfillResult.adopted > 0 && <span>{backfillResult.adopted} existing memo linked</span>}
+            <span>{backfillResult.alreadyPosted} already linked</span>
+            <span>{backfillResult.skippedDeliveries} report-only</span>
+            {backfillResult.unresolved > 0 && <span>{backfillResult.unresolved} station unresolved</span>}
+            {backfillResult.failed > 0 && <span className="text-amber-300">{backfillResult.failed} failed</span>}
+            <span className="text-emerald-300/80">({backfillResult.scanned} scanned)</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBackfillResult(null)}
+            className="text-[11px] font-semibold underline cursor-pointer text-emerald-300 hover:text-emerald-200"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {unlinkedLedgerExpenses.length > 0 && !backfillResult && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#4338CA]/30 bg-[#4338CA]/[0.08] px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#4338CA]/20 text-[#818CF8] font-bold">
+              {unlinkedLedgerExpenses.length}
+            </span>
+            <div>
+              <p className="font-bold text-slate-200">Fleet expenses not yet in a customer ledger</p>
+              <p className="text-[11px] text-slate-400">
+                {unlinkedLedgerExpenses.length} ledger-mode {unlinkedLedgerExpenses.length === 1 ? 'expense has' : 'expenses have'} no credit memo yet.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowBackfillConfirm(true)}
+            className="px-3 py-1.5 bg-[#4338CA]/20 hover:bg-[#4338CA]/30 text-[#818CF8] border border-[#4338CA]/40 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+          >
+            Convert All to Credit Memos
+          </button>
+        </div>
+      )}
+
       {isAdding && (
         <div id="add-expense-form-container" className="glass-panel p-3.5 border border-theme-border rounded-xl shadow-sm">
           <div className="flex items-center justify-between mb-2">
@@ -1321,6 +1404,48 @@ export default function Fleet({
         </table>
         </div>
       </div>
+
+      {showBackfillConfirm && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] transition-opacity">
+          <div className="glass-panel w-full max-w-md rounded-xl shadow-2xl p-6 border border-theme-border transform transition-all">
+            <h3 className="text-lg font-bold text-theme-text mb-2">Convert Fleet Expenses to Credit Memos</h3>
+            <p className="text-sm text-slate-300 mb-3 leading-relaxed">
+              Each expense not yet linked will get a customer credit memo using the truck registration and expense reason.
+            </p>
+            <div className="mb-5 space-y-1.5 rounded-lg border border-theme-border bg-white/[0.02] p-3 text-xs text-slate-300">
+              <div className="flex items-center justify-between">
+                <span>Expenses to convert</span>
+                <span className="font-bold text-[#818CF8]">{unlinkedLedgerExpenses.length}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Total value</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {formatCurrency(unlinkedLedgerExpenses.reduce((sum, e) => sum + e.amount, 0))}
+                </span>
+              </div>
+              <p className="pt-1 text-[11px] text-slate-400">
+                Gel-Bungoma and Gel-Kapenguria expenses stay combined with deliveries and are not posted to a ledger.
+              </p>
+            </div>
+            <div className="flex justify-end gap-3">
+              <button
+                disabled={isBackfilling}
+                onClick={() => setShowBackfillConfirm(false)}
+                className="px-4 py-2 text-sm font-semibold text-slate-300 bg-white/5 hover:bg-white/10 border border-theme-border rounded-lg transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={isBackfilling}
+                onClick={handleBackfillCreditMemos}
+                className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#4338CA] hover:bg-[#3730a3] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isBackfilling ? 'Converting...' : 'Convert All'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {deleteDialog.isOpen && (
         <div className="fixed inset-0 bg-black/60  flex items-center justify-center p-4 z-[100] transition-opacity">

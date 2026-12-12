@@ -303,16 +303,214 @@ export async function postFleetExpenseToLedger(
   await updateFleetExpenseWithLedger(expense.id, {}, expense, userEmail, context);
 }
 
+async function loadAllFleetExpenses(): Promise<FleetExpense[]> {
+  try {
+    const snapshot = await getDocs(collection(db, 'fleetExpenses'));
+    return snapshot.docs.map(d => ({ id: d.id, ...d.data() } as FleetExpense));
+  } catch (error) {
+    console.warn('Fleet ledger: using local fallback for fleet expenses', error);
+    return getLocalCollection('fleetExpenses') as FleetExpense[];
+  }
+}
+
+async function loadAllAdjustments(): Promise<Adjustment[]> {
+  try {
+    const snapshot = await getDocs(collection(db, 'adjustments'));
+    return snapshot.docs.map(d => ({ id: d.id, ...d.data() } as Adjustment));
+  } catch (error) {
+    console.warn('Fleet ledger: using local fallback for adjustments', error);
+    return getLocalCollection('adjustments') as Adjustment[];
+  }
+}
+
+export interface FleetBackfillResult {
+  scanned: number;
+  posted: number;
+  adopted: number;
+  alreadyPosted: number;
+  skippedDeliveries: number;
+  unresolved: number;
+  failed: number;
+}
+
+function sameCalendarDay(a?: number, b?: number): boolean {
+  if (!a || !b) return false;
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+/**
+ * A manual credit memo already represents this fleet expense when it belongs
+ * to the same customer, has the same amount and date, and names the truck.
+ * Those memos are adopted instead of creating a duplicate credit.
+ */
+function findMatchingManualMemo(
+  expense: FleetExpense,
+  customerId: string,
+  adjustments: Adjustment[],
+  usedIds: Set<string>
+): Adjustment | undefined {
+  const truck = (expense.carRegistration || '').replace(/\s+/g, '').toLowerCase();
+  if (!truck) return undefined;
+  return adjustments.find(a => {
+    if (!a.id || usedIds.has(a.id)) return false;
+    if (a.sourceType === 'fleet') return false;
+    if (a.customerId !== customerId || a.type !== 'credit') return false;
+    if (Math.abs((a.amount || 0) - expense.amount) >= 0.01) return false;
+    if (!sameCalendarDay(a.date, expense.date)) return false;
+    const description = (a.description || '').replace(/\s+/g, '').toLowerCase();
+    return description.includes(truck);
+  });
+}
+
+/**
+ * Convert every saved fleet expense that is not yet linked to a credit memo
+ * into a customer credit memo, using the truck registration and expense
+ * category as the description. Existing linked memos are left untouched, and
+ * matching manual memos are adopted so the same spend is never credited twice.
+ */
+export async function backfillFleetCreditMemos(
+  userEmail: string,
+  context?: FleetLedgerContext,
+  expenses?: FleetExpense[]
+): Promise<FleetBackfillResult> {
+  const ctx = context || (await loadLedgerContext());
+  const adjustments = ctx.adjustments || (await loadAllAdjustments());
+  const fleetExpenses = expenses || (await loadAllFleetExpenses());
+  const linkedBySource = new Set(
+    adjustments
+      .filter(a => a.sourceType === 'fleet' && a.sourceId)
+      .map(a => a.sourceId as string)
+  );
+  const usedManualMemoIds = new Set<string>();
+
+  const result: FleetBackfillResult = {
+    scanned: fleetExpenses.length,
+    posted: 0,
+    adopted: 0,
+    alreadyPosted: 0,
+    skippedDeliveries: 0,
+    unresolved: 0,
+    failed: 0
+  };
+
+  for (const expense of fleetExpenses) {
+    if (!expense.id) continue;
+    const target = resolveFleetLedgerTarget(expense.station, ctx);
+    if (!target) {
+      result.unresolved += 1;
+      continue;
+    }
+
+    const mode = customerFleetMode(target.customer);
+    const linkedAdjustmentId =
+      expense.adjustmentId ||
+      adjustments.find(a => a.sourceType === 'fleet' && a.sourceId === expense.id)?.id;
+    const basePatch: Partial<FleetExpense> = {
+      customerId: target.customer.id,
+      customerStationId: target.station?.id,
+      ledgerMode: mode
+    };
+
+    if (mode === 'deliveries') {
+      result.skippedDeliveries += 1;
+      if (expense.customerId !== target.customer.id || expense.ledgerMode !== 'deliveries') {
+        try {
+          await updateFleetExpense(expense.id, basePatch);
+        } catch (error) {
+          console.warn('Could not update fleet expense ledger mode', expense.id, error);
+        }
+      }
+      continue;
+    }
+
+    if (linkedAdjustmentId || linkedBySource.has(expense.id)) {
+      result.alreadyPosted += 1;
+      if (!expense.adjustmentId && linkedAdjustmentId) {
+        try {
+          await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: linkedAdjustmentId });
+        } catch (error) {
+          console.warn('Could not link existing fleet credit memo', expense.id, error);
+        }
+      }
+      continue;
+    }
+
+    const manualMatch = findMatchingManualMemo(
+      expense,
+      target.customer.id,
+      adjustments,
+      usedManualMemoIds
+    );
+    if (manualMatch?.id) {
+      try {
+        await updateAdjustment(
+          manualMatch.id,
+          {
+            sourceType: 'fleet',
+            sourceId: expense.id,
+            description: shortenManualMemo(manualMatch.description, 'credit')
+          },
+          userEmail
+        );
+        usedManualMemoIds.add(manualMatch.id);
+        await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: manualMatch.id });
+        result.adopted += 1;
+      } catch (error) {
+        console.warn('Could not adopt matching fleet credit memo', expense.id, error);
+        result.failed += 1;
+      }
+      continue;
+    }
+
+    try {
+      const adjustmentId = await postCreditMemo(expense.id, target, expense, userEmail);
+      await updateFleetExpense(expense.id, {
+        ...basePatch,
+        adjustmentId: adjustmentId || ''
+      });
+      result.posted += 1;
+    } catch (error) {
+      console.warn('Could not post fleet credit memo for expense', expense.id, error);
+      result.failed += 1;
+    }
+  }
+
+  return result;
+}
+
 /** Manual memo wording: "From - name" for credits, "To - name" for debits. */
 export function shortenManualMemo(description: string | undefined, type: 'credit' | 'debit', sourceType?: string): string {
   const reason = (description || '').trim();
   if (!reason) return type === 'credit' ? 'Credit Memo' : 'Debit Memo';
   if (sourceType === 'fleet') return reason;
-  // Historical fleet memos carry a truck registration and a fuel word; leave
-  // them intact instead of turning them into an "From - ..." line.
-  if (/\b[a-z]{3}\s?\d{3}[a-z]\b/i.test(reason) || /fuel|diesel|fuelling|fleet/i.test(reason)) {
-    return reason;
+  if (/^(credit|debit)\s+memo$/i.test(reason)) {
+    return type === 'credit' ? 'Credit Memo' : 'Debit Memo';
   }
+
+  // Historical manual memos for fleet spending carry a truck registration.
+  // Normalise them to the same "TRUCK - reason" wording as automatic memos.
+  const truckMatch = reason.match(/\b([A-Z]{3}\s?\d{3}[A-Z])\b/i);
+  if (truckMatch) {
+    const truck = truckMatch[1].toUpperCase().replace(/\s+/g, ' ');
+    const lower = reason.toLowerCase();
+    const labels: string[] = [];
+    if (/\bloan\b/.test(lower)) labels.push('loan');
+    if (/\binsurance\b/.test(lower)) labels.push('insurance');
+    if (/fuel|diesel|fuelling|fueling/.test(lower)) labels.push('fuelling');
+    if (/maintenance|repair|service/.test(lower)) labels.push('maintenance');
+    if (/\bsalary\b/.test(lower)) labels.push('driver salary');
+    const unique = Array.from(new Set(labels));
+    if (unique.length > 0) return `${truck} - ${unique.join(', ')}`;
+    const remainder = reason.replace(truckMatch[0], '').replace(/^[\s-]+/, '').trim();
+    return remainder ? `${truck} - ${remainder}` : truck;
+  }
+
   // Keep a memo that already names the direction, and strip common lead-ins
   // such as "Payment from John" down to the person/company name.
   const alreadyDirectional = /^(from|to)\s*[-:]/i.test(reason);
