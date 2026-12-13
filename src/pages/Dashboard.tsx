@@ -7,6 +7,7 @@ import {
   deleteSeedData 
 } from '../lib/db';
 import { formatCurrency, formatLitres } from '../lib/utils';
+import { formatProductLabel } from '../lib/productCatalog';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { 
   Users, 
@@ -272,7 +273,7 @@ export default function Dashboard({
     // Deliveries
     ...deliveries.map(d => {
       const cust = customerMap[d.customerId];
-      const prodName = d.productType ? `${d.productType} Fuel` : 'Fuel Delivery';
+      const prodName = d.productType ? `${formatProductLabel(d.productType)} Fuel` : 'Fuel Delivery';
       return {
         id: `del-${d.id}`,
         kind: 'delivery' as const,

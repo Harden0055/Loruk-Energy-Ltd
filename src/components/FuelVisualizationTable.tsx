@@ -3,6 +3,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
 } from 'recharts';
 import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
+import { formatProductLabel } from '../lib/productCatalog';
 import { useDeliveries, usePayments, useFleetExpenses, useCustomers } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
 import { Search, Plus, Trash2, Check, X, Edit2, SlidersHorizontal, ChevronDown, ChevronUp, Fuel, DollarSign, Truck } from 'lucide-react';
@@ -55,7 +56,7 @@ export function FuelVisualizationTable() {
     // Deliveries
     deliveries.forEach((d: any) => {
       const cust = customers.find((c: any) => c.id === d.customerId);
-      const prodName = d.productType ? `${d.productType} Fuel` : 'Fuel Delivery';
+      const prodName = d.productType ? `${formatProductLabel(d.productType)} Fuel` : 'Fuel Delivery';
       transactions.push({
         id: `del-${d.id}`,
         kind: 'delivery',

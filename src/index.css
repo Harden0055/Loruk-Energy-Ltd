@@ -645,6 +645,38 @@ svg.lucide {
     color: #94A3B8 !important;
   }
 
+  /*
+   * Coloured table frame — the indigo bordered/tinted treatment used by the
+   * fleet fuelling panel, reused for the main registers so every list reads as
+   * one family. Rows stay translucent so the tint shows through.
+   */
+  .table-colored {
+    border: 1px solid rgba(67, 56, 202, 0.38) !important;
+    background:
+      linear-gradient(180deg, rgba(67, 56, 202, 0.12) 0%, rgba(67, 56, 202, 0.02) 45%, rgba(0, 0, 0, 0) 100%),
+      #000000 !important;
+    box-shadow: 0 0 0 1px rgba(67, 56, 202, 0.12), 0 10px 30px rgba(0, 0, 0, 0.85) !important;
+  }
+
+  .table-colored .modern-table {
+    background: transparent !important;
+  }
+
+  .table-colored .modern-th {
+    background: rgba(67, 56, 202, 0.18) !important;
+    border-bottom: 1px solid rgba(67, 56, 202, 0.32) !important;
+    color: #C7D2FE !important;
+  }
+
+  .table-colored .modern-tr {
+    background: transparent !important;
+    border-bottom: 1px solid rgba(99, 102, 241, 0.12) !important;
+  }
+
+  .table-colored .modern-tr:hover {
+    background: rgba(67, 56, 202, 0.16) !important;
+  }
+
   .hide-scrollbar::-webkit-scrollbar {
     display: none;
   }
@@ -1011,6 +1043,28 @@ html:not(.dark) .modern-tr {
 }
 html:not(.dark) .modern-tr:hover {
   background: rgba(15, 23, 42, 0.03) !important;
+}
+html:not(.dark) .table-colored {
+  border: 1px solid rgba(67, 56, 202, 0.28) !important;
+  background:
+    linear-gradient(180deg, rgba(67, 56, 202, 0.07) 0%, rgba(255, 255, 255, 0) 60%),
+    #ffffff !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08) !important;
+}
+html:not(.dark) .table-colored .modern-table {
+  background: transparent !important;
+}
+html:not(.dark) .table-colored .modern-th {
+  background: rgba(67, 56, 202, 0.08) !important;
+  border-bottom: 1px solid rgba(67, 56, 202, 0.2) !important;
+  color: #4338CA !important;
+}
+html:not(.dark) .table-colored .modern-tr {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(67, 56, 202, 0.10) !important;
+}
+html:not(.dark) .table-colored .modern-tr:hover {
+  background: rgba(67, 56, 202, 0.06) !important;
 }
 html:not(.dark) .modern-td {
   color: #334155 !important;

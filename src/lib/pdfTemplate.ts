@@ -43,11 +43,17 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
   doc.setLineWidth(0.5);
 
   const boxY = 50;
-  const boxHeight = 45;
   const hasRightBox = rightBoxLines.length > 0;
+  // Header summaries have grown (delivered, truck fuel, payments, closing),
+  // so size the boxes to their content instead of clipping the last line.
+  const leftBoxHeight = 8 + Math.max(0, leftBoxLines.length - 1) * 7 + 8;
+  const rightBoxHeight = 10 + Math.max(0, rightBoxLines.length - 1) * 8 + 8;
+  const boxHeight = Math.max(45, leftBoxHeight, hasRightBox ? rightBoxHeight : 0);
 
   // Left Box (full width when there is no right-hand summary box)
   const leftWidth = hasRightBox ? contentWidth * 0.4945 : contentWidth;
+  doc.setDrawColor(180, 180, 180);
+  doc.setLineWidth(0.5);
   doc.roundedRect(margin, boxY, leftWidth, boxHeight, 3, 3);
   let leftLineY = boxY + 8;
 
@@ -58,20 +64,24 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
     leftLineY += 7;
   });
 
-  // Right Box
+  // Right Box — tinted panel matching the coloured table summaries in the app.
   if (hasRightBox) {
     const rightWidth = contentWidth * 0.4725;
     const rightX = margin + contentWidth - rightWidth;
-    doc.roundedRect(rightX, boxY, rightWidth, boxHeight, 3, 3);
+    doc.setFillColor(240, 242, 255);
+    doc.setDrawColor(99, 102, 241);
+    doc.roundedRect(rightX, boxY, rightWidth, boxHeight, 3, 3, 'FD');
     let rightLineY = boxY + 10;
 
     rightBoxLines.forEach(line => {
-      doc.setFontSize(11);
+      doc.setFontSize(9.5);
       doc.setFont("helvetica", "normal");
+      doc.setTextColor(30, 41, 59);
       doc.text(line.label, rightX + 4, rightLineY);
-      doc.text(line.value, rightX + 35, rightLineY);
+      doc.text(line.value, rightX + 39, rightLineY);
       rightLineY += 8;
     });
+    doc.setTextColor(0, 0, 0);
   }
 
   // Returns the Y position after the boxes

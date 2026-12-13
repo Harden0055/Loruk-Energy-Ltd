@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment, usePaymentAccounts } from '../lib/db';
+import { usePayments, createPayment, useCustomers, updateCustomer, deletePayment, updatePayment, usePaymentAccounts, useCustomerInvoices } from '../lib/db';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, buildPaymentReferences, formatReportDate } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { Search, Plus, Bot, Trash2, AlertTriangle, Pencil, X, CreditCard, Wallet, CheckCircle2, Layers } from 'lucide-react';
@@ -7,13 +7,39 @@ import { format } from 'date-fns';
 import { Payment } from '../types';
 import AIInputModal from '../components/AIInputModal';
 import { QuickAddCustomerModal } from '../components/QuickAddModal';
-import { rebuildCustomerInvoiceAllocations } from '../lib/documents';
+import { rebuildCustomerInvoiceAllocations, rebuildInvoiceAllocationsFromSnapshot } from '../lib/documents';
 
 export default function Payments({ onViewCustomer, initialAction }: { onViewCustomer?: (id: string) => void; initialAction?: string }) {
   const { user } = useAuth();
   const isAdmin = (user as any)?.role === 'admin' || user?.email?.includes('admin');
   const { payments, loading } = usePayments();
   const { customers } = useCustomers();
+  const { invoices } = useCustomerInvoices();
+  const [settling, setSettling] = useState(false);
+  const [settleNotice, setSettleNotice] = useState<string | null>(null);
+
+  /**
+   * Manual re-settle: replays every payment oldest-first against the invoices
+   * generated from the same customer's deliveries. The background sweep does
+   * this automatically, but the button lets an admin force a pass (and shows
+   * how many customer ledgers were replayed).
+   */
+  const handleSettleInvoices = async () => {
+    if (settling) return;
+    setSettling(true);
+    setSettleNotice(null);
+    try {
+      const count = await rebuildInvoiceAllocationsFromSnapshot(invoices, payments, customers);
+      setSettleNotice(
+        `Settled ${count} customer ledger${count === 1 ? '' : 's'} — invoices paid oldest first.`
+      );
+    } catch (error) {
+      console.error(error);
+      setSettleNotice('Could not settle invoices. Check the connection and retry.');
+    } finally {
+      setSettling(false);
+    }
+  };
   const paymentReferences = React.useMemo(() => {
     // Receipt references are numbered per customer, matching the customer
     // statement, so each customer's receipts start at PAY-0001.
@@ -233,9 +259,24 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
               <div className="h-full bg-emerald-500" style={{ width: `${summary.coverage}%` }} />
               <div className="h-full bg-violet-500/70" style={{ width: `${100 - summary.coverage}%` }} />
             </div>
-            <p className="text-[10px] text-theme-text-muted mt-2">
-              Payments settle the oldest invoice first. Search filters these totals.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+              <p className="text-[10px] text-theme-text-muted">
+                Payments settle the oldest invoice first. Search filters these totals.
+              </p>
+              <button
+                type="button"
+                onClick={handleSettleInvoices}
+                disabled={settling}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 border border-indigo-500/30 text-indigo-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                title="Replay every payment against the invoices created from each customer's deliveries"
+              >
+                <Layers className="w-3 h-3" />
+                {settling ? 'Settling…' : 'Settle Invoices'}
+              </button>
+            </div>
+            {settleNotice && (
+              <p className="text-[10px] font-semibold text-indigo-300 mt-1.5">{settleNotice}</p>
+            )}
           </>
         ) : (
           <p className="text-[11px] text-theme-text-muted text-center py-1">
@@ -244,7 +285,7 @@ export default function Payments({ onViewCustomer, initialAction }: { onViewCust
         )}
       </div>
 
-      <div className="glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
+      <div className="table-colored glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead className="dark:bg-transparent border-b border-theme-border transition-colors">

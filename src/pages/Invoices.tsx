@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { CustomerInvoice, PaymentAccount } from '../types';
 import { formatInvoiceNumber } from '../lib/documents';
+import { formatProductLabel } from '../lib/productCatalog';
 
 interface InvoicesProps {
   initialTab?: string;
@@ -279,7 +280,7 @@ export default function Invoices({ initialTab }: InvoicesProps) {
             </div>
           </div>
 
-          <div className="glass-panel rounded-xl border border-theme-border overflow-hidden">
+          <div className="table-colored glass-panel rounded-xl border border-theme-border overflow-hidden">
             <div className="overflow-x-auto">
               <table className="modern-table">
                 <thead>
@@ -324,7 +325,7 @@ export default function Invoices({ initialTab }: InvoicesProps) {
                           <div className="text-2xs text-theme-text-muted">{invoice.stationName || ''}</div>
                         </td>
                         <td className="modern-td font-mono text-xs">{invoice.deliveryNoteNumber || '—'}</td>
-                        <td className="modern-td text-xs">{invoice.productType}</td>
+                        <td className="modern-td text-xs">{formatProductLabel(invoice.productType)}</td>
                         <td className="modern-td text-right font-mono text-xs">
                           {Number(invoice.litres || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
                         </td>

@@ -1837,7 +1837,7 @@ export default function StationDashboard({
 
       {/* Per-station summary — combined customer view */}
       {isCombined && (
-        <div className="glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+        <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
           <div className="p-4 border-b border-theme-border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
             <div>
               <h3 className="text-sm font-black text-theme-text tracking-tight">Station Summary</h3>
@@ -2002,7 +2002,7 @@ export default function StationDashboard({
       </div>
 
       {/* Ledger */}
-      <div className="glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+      <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-theme-border flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
           <div>
             <h3 className="text-sm font-black text-theme-text tracking-tight">
@@ -2120,7 +2120,7 @@ export default function StationDashboard({
                   <th className="modern-th">Date</th>
                   {isCombined && <th className="modern-th">Station</th>}
                   <th className="modern-th">Product</th>
-                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">
+                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for combined deliveries (e.g. 7/3)">
                     Quantity (Litres)
                   </th>
                   <th className="modern-th text-right">Margin (KES)</th>

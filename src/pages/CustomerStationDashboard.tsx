@@ -1109,7 +1109,7 @@ export default function CustomerStationDashboard({
       </div>
 
       {/* Ledger */}
-      <div className="glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+      <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
         <div className="p-4 border-b border-theme-border flex flex-col xl:flex-row justify-between items-start xl:items-center gap-3">
           <div>
             <h3 className="text-sm font-black text-theme-text tracking-tight">
@@ -1203,7 +1203,7 @@ export default function CustomerStationDashboard({
                   <th className="modern-th">Date</th>
                   <th className="modern-th">Description</th>
                   <th className="modern-th">Product</th>
-                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for split deliveries (e.g. 7/3)">Quantity</th>
+                  <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for combined deliveries (e.g. 7/3)">Quantity</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
               </thead>

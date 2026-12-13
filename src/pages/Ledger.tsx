@@ -631,7 +631,7 @@ export default function Ledger({ onViewCustomer }: { onViewCustomer?: (id: strin
         </div>
       )}
 
-      <div className="glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
+      <div className="table-colored glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead>

@@ -139,7 +139,7 @@ export default function Sidebar({
         { id: 'del-all', label: 'All Fuel Deliveries', icon: Truck, page: 'deliveries' },
         { id: 'del-new', label: 'Record New Delivery', icon: PlusCircle, page: 'deliveries', params: { action: 'add' }, badge: 'ACTION' },
         { id: 'del-notes', label: 'Delivery Notes', icon: FileText, page: 'deliveryNotes' },
-        { id: 'del-splits', label: 'Diesel & Super Splits', icon: Fuel, page: 'deliveries', params: { filter: 'split' } },
+        { id: 'del-splits', label: 'PMS & AGO Deliveries', icon: Fuel, page: 'deliveries', params: { filter: 'split' } },
         { id: 'del-audit', label: 'Reconciliation Logs', icon: CheckCircle2, page: 'deliveries' },
       ]
     },

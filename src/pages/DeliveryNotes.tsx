@@ -6,6 +6,7 @@ import { format } from 'date-fns';
 import { Download, FileText, Search, Truck, PackageCheck, Layers } from 'lucide-react';
 import { DeliveryNote } from '../types';
 import { formatDeliveryNoteNumber, formatInvoiceNumber } from '../lib/documents';
+import { formatProductLabel } from '../lib/productCatalog';
 
 export default function DeliveryNotes() {
   const { notes, loading } = useDeliveryNotes();
@@ -103,7 +104,7 @@ export default function DeliveryNotes() {
         </div>
       </div>
 
-      <div className="glass-panel rounded-xl border border-theme-border overflow-hidden">
+      <div className="table-colored glass-panel rounded-xl border border-theme-border overflow-hidden">
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead>
@@ -146,7 +147,7 @@ export default function DeliveryNotes() {
                     <td className="modern-td font-mono text-xs">
                       {formatInvoiceNumber(note.invoiceNumber) || '—'}
                     </td>
-                    <td className="modern-td text-xs">{note.productType}</td>
+                    <td className="modern-td text-xs">{formatProductLabel(note.productType)}</td>
                     <td className="modern-td text-right font-mono text-xs">
                       {Number(note.litres || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </td>

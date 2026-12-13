@@ -37,23 +37,23 @@ export const PRODUCT_NAMES = STANDARD_PRODUCTS.map(product => product.name);
 
 /**
  * Readable product label for reports and dropdowns. Never changes the stored
- * value: "Diesel" displays as AGO (Diesel), "Super (Premium)" as PMS (Super),
- * and a split delivery as PMS & AGO (Split).
+ * value: "Diesel" displays as AGO, "Super (Premium)" as PMS, and a delivery
+ * containing both white oils as PMS & AGO.
  */
 export function formatProductLabel(product?: string): string {
   const raw = (product || '').trim();
   if (!raw || raw === '-' || raw === '—') return '—';
 
   const value = raw.toLowerCase();
-  if (value.includes('split')) return 'PMS & AGO (Split)';
-  if (value.includes('diesel') || value.includes('ago')) return 'AGO (Diesel)';
+  if (value.includes('split')) return 'PMS & AGO';
+  if (value.includes('diesel') || value.includes('ago')) return 'AGO';
   if (
     value.includes('super') ||
     value.includes('premium') ||
     value.includes('pms') ||
     value.includes('petrol')
   ) {
-    return 'PMS (Super)';
+    return 'PMS';
   }
   if (value.includes('lpg')) return 'LPG';
   if (value.includes('engine')) return 'Engine Oil';

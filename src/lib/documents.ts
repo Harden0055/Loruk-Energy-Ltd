@@ -239,12 +239,18 @@ export const rebuildCustomerInvoiceAllocations = async (
 interface CustomerAlias {
   id?: string;
   customerId?: string;
+  name?: string;
 }
+
+/** Customer names are compared case- and whitespace-insensitively. */
+const normalizeCustomerName = (value?: string) =>
+  (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 /**
  * Settle every customer using the invoice/payment snapshots already in memory.
- * Customers are matched by document id or customer code so a payment recorded
- * under one identifier still settles invoices stored under the other.
+ * Customers are matched by document id, customer code or customer name so a
+ * payment recorded under one identifier still settles invoices stored under
+ * the other (legacy imports mixed doc ids, CUST codes and names).
  *
  * Returns the number of customer ledgers that were replayed.
  */
@@ -254,13 +260,21 @@ export const rebuildInvoiceAllocationsFromSnapshot = async (
   customerAliases: CustomerAlias[] = []
 ): Promise<number> => {
   const aliasMap = new Map<string, string>();
+  const nameMap = new Map<string, string>();
   for (const customer of customerAliases) {
     const key = customer.id || customer.customerId;
     if (!key) continue;
     if (customer.id) aliasMap.set(customer.id, key);
     if (customer.customerId) aliasMap.set(customer.customerId, key);
+    const nameKey = normalizeCustomerName(customer.name);
+    if (nameKey) nameMap.set(nameKey, key);
   }
-  const resolve = (customerId: string) => aliasMap.get(customerId) || customerId;
+
+  const resolve = (value?: string): string => {
+    const raw = (value || '').trim();
+    if (!raw) return '';
+    return aliasMap.get(raw) || nameMap.get(normalizeCustomerName(raw)) || raw;
+  };
 
   const groups = new Map<string, { invoices: CustomerInvoice[]; payments: Payment[] }>();
   const groupFor = (customerId: string) => {
@@ -274,10 +288,18 @@ export const rebuildInvoiceAllocationsFromSnapshot = async (
   };
 
   for (const invoice of invoices) {
-    if (invoice.customerId) groupFor(invoice.customerId).invoices.push(invoice);
+    // Prefer the id/code alias; fall back to the invoice's stored customer name
+    // when its customerId no longer matches any customer document.
+    const resolvedId = resolve(invoice.customerId);
+    const key = resolvedId !== (invoice.customerId || '').trim()
+      ? resolvedId
+      : (nameMap.get(normalizeCustomerName(invoice.customerName)) || resolvedId);
+    if (!key) continue;
+    groupFor(key).invoices.push(invoice);
   }
   for (const payment of payments) {
-    if (payment.customerId) groupFor(payment.customerId).payments.push(payment);
+    if (!payment.customerId) continue;
+    groupFor(payment.customerId).payments.push(payment);
   }
 
   let processed = 0;

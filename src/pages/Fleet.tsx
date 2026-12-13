@@ -1153,7 +1153,7 @@ export default function Fleet({
         </div>
       </div>
 
-      <div className="glass-panel rounded-xl border border-theme-border overflow-hidden">
+      <div className="table-colored glass-panel rounded-xl border border-theme-border overflow-hidden">
         {/* Table Header with Product Filter Dropdown & Quick Badges */}
         <div className="px-3.5 py-2.5 border-b border-theme-border flex flex-wrap items-center justify-between gap-2.5 bg-white/[0.02]">
           <div className="flex items-center gap-2">

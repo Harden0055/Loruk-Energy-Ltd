@@ -502,7 +502,7 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
         title: 'ALL CUSTOMERS SUMMARY',
         leftBoxLines: [
           'Loruk Energy Limited',
-          'T/A Sales & Distribution',
+          'T/A Sales & Distributor',
           'P.O BOX 342',
           `Period: ${rangeStart ? formatReportDate(rangeStart) : 'Beginning'} - ${rangeEnd ? formatReportDate(rangeEnd) : 'Latest'}`,
           `Customers: ${customers.length}`
@@ -859,7 +859,7 @@ export default function Customers({ onViewCustomer, onNavigate, onNavigateToCust
         )}
       </div>
 
-      <div className="glass-panel border border-theme-border rounded-lg overflow-hidden shadow-sm transition-colors">
+      <div className="table-colored glass-panel border border-theme-border rounded-lg overflow-hidden shadow-sm transition-colors">
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead className="glass-panel border-b border-theme-border transition-colors">

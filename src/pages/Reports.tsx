@@ -3,6 +3,7 @@ import { useCustomers, useDeliveries, usePayments } from '../lib/db';
 import { storage } from '../lib/firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
+import { formatProductLabel } from '../lib/productCatalog';
 import { FileText, Download } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -37,7 +38,7 @@ export default function Reports() {
         title: 'CUSTOMER REPORT',
         leftBoxLines: [
           'Loruk Energy Limited',
-          'T/A Sales & Distribution',
+          'T/A Sales & Distributor',
           'P.O BOX 342',
           `Customer Name: ${customer.name}`
         ],
@@ -55,10 +56,10 @@ export default function Reports() {
       doc.text('Fuel Deliveries History', 14, currentY);
       
       const deliveryRows = customerDeliveries.map(d => {
-        let typeStr = d.productType;
+        let typeStr = formatProductLabel(d.productType);
         let litresStr = formatLitres(d.litres);
         if (d.productType === 'Super/Diesel Split') {
-          litresStr = `${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000} (split)`;
+          litresStr = `${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000} (PMS/AGO)`;
         } else if (['lpg', 'lubricant'].some(str => d.productType.toLowerCase().includes(str))) {
           litresStr = '-';
         }

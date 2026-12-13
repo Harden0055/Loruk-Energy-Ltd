@@ -545,7 +545,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
         title: 'DELIVERIES REPORT',
         leftBoxLines: [
           'Loruk Energy Limited',
-          'T/A Sales & Distribution',
+          'T/A Sales & Distributor',
           'P.O BOX 342',
           `Records: ${filtered.length}`
         ],
@@ -743,12 +743,12 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
     filtered.forEach(d => {
       const pt = (d.productType || '').toLowerCase();
       if (pt === 'super/diesel split') {
-        addTo('diesel', 'Diesel', 'diesel', d.dieselLitres || 0);
-        addTo('super', 'Super (Premium)', 'super', d.superLitres || 0);
+        addTo('diesel', 'AGO', 'diesel', d.dieselLitres || 0);
+        addTo('super', 'PMS', 'super', d.superLitres || 0);
       } else if (pt.includes('diesel')) {
-        addTo('diesel', 'Diesel', 'diesel', d.litres);
+        addTo('diesel', 'AGO', 'diesel', d.litres);
       } else if (pt.includes('super') || pt.includes('premium')) {
-        addTo('super', 'Super (Premium)', 'super', d.litres);
+        addTo('super', 'PMS', 'super', d.litres);
       } else if (pt.includes('oil')) {
         addTo('oil', 'Engine Oil', 'lubricant', d.litres);
       } else if (pt.includes('brake')) {
@@ -1155,7 +1155,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
         )}
       </div>
 
-      <div className="glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
+      <div className="table-colored glass-panel rounded border border-theme-border overflow-hidden shadow-sm transition-colors">
         <div className="overflow-x-auto">
           <table className="modern-table">
             <thead className="dark:bg-transparent border-b border-theme-border transition-colors">
@@ -1784,7 +1784,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
     }
     
     if (isSplit && (!form.superAmount || !form.dieselAmount)) {
-      setValidationError('Both Super and Diesel amounts required for split deliveries');
+      setValidationError('Both PMS and AGO amounts are required for a combined delivery');
       return;
     }
 
@@ -1959,7 +1959,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
                     ))}
                   </>
                 )}
-                <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS & AGO (Split)</option>
+                <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS &amp; AGO</option>
               </select>
             </div>
             <div>
@@ -1980,13 +1980,13 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
             {form.productType === 'Super/Diesel Split' ? (
               <>
                 <div>
-                  <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres Split (Super/Diesel e.g. 7/3)</label>
+                  <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres — PMS / AGO (e.g. 7/3)</label>
                   <input 
                     type="text" required placeholder="e.g. 7/3"
                     value={form.litres} onChange={e => handleLitresChange(e.target.value)}
                     className="w-full px-3.5 py-2.5 glass-panel border border-theme-border dark:border-theme-border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-blue-900 dark:text-blue-50 text-base shadow-sm"
                   />
-                  <p className="text-xs text-gray-500 mt-1">Multiplies digit by 1000 (e.g. 7/3 = 7000L Super, 3000L Diesel)</p>
+                  <p className="text-xs text-gray-500 mt-1">Multiplies digit by 1000 (e.g. 7/3 = 7,000L PMS, 3,000L AGO)</p>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>

@@ -204,7 +204,7 @@ export function DataCollectionForm({
                 {PRODUCT_NAMES.map(name => (
                   <option key={name} value={name}>{formatProductLabel(name)}</option>
                 ))}
-                <option value="Super/Diesel Split">PMS & AGO (Split)</option>
+                <option value="Super/Diesel Split">PMS &amp; AGO</option>
               </select>
             </div>
 

@@ -3,6 +3,7 @@ import { getLogoDataUrl } from './logo';
 import { CustomerInvoice, DeliveryNote, PaymentAccount } from '../types';
 import { defaultPaymentAccount, formatDeliveryNoteNumber, formatInvoiceNumber } from './documents';
 import { formatReportDate } from './utils';
+import { formatProductLabel } from './productCatalog';
 
 const BLUE: [number, number, number] = [53, 97, 159];
 const ORANGE: [number, number, number] = [226, 100, 70];
@@ -274,7 +275,7 @@ export const generateInvoicePdf = async (
     [
       {
         qty: formatQty(invoice.litres),
-        particulars: invoice.litres > 0 ? `Litres ${invoice.productType}` : invoice.productType,
+        particulars: invoice.litres > 0 ? `Litres ${formatProductLabel(invoice.productType)}` : formatProductLabel(invoice.productType),
         rate: formatRate(invoice.rate),
         whole,
         cents
@@ -320,7 +321,7 @@ export const generateDeliveryNotePdf = async (
     [
       {
         qty: formatQty(note.litres),
-        particulars: note.litres > 0 ? `Litres ${note.productType}` : note.productType,
+        particulars: note.litres > 0 ? `Litres ${formatProductLabel(note.productType)}` : formatProductLabel(note.productType),
         rate: formatRate(note.rate),
         whole,
         cents

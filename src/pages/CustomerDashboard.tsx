@@ -22,7 +22,7 @@ import {
   useStations,
   addAdjustmentReason
 } from '../lib/operationsDb';
-import { Customer, Delivery, Payment, Adjustment } from '../types';
+import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
 import { shortenManualMemo, fleetMemoDescription } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
@@ -114,6 +114,7 @@ interface CustomerReportRow {
   description: string;
   product: string;
   quantity: number | null;
+  rate: number | null;
   value: number;
   debit: number;
   credit: number;
@@ -132,6 +133,8 @@ interface CustomerTimelineEvent {
   amount: number;
   val: number;
   litres?: number;
+  product?: string;
+  quantity?: number | null;
   margin?: number;
   createdBy: string;
   stationName?: string;
@@ -515,6 +518,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     );
   }, [fleetExpenses, customerStations, customerId]);
 
+  // A fleet credit memo carries the truck's product and litres, which the
+  // statement shows in the Product / Quantity / Rate columns.
+  const fleetExpenseByAdjustment = useMemo(() => {
+    const map = new Map<string, FleetExpense>();
+    customerFleetExpenses.forEach(expense => {
+      if (expense.adjustmentId) map.set(expense.adjustmentId, expense);
+      if (expense.id) map.set(`src:${expense.id}`, expense);
+    });
+    return map;
+  }, [customerFleetExpenses]);
+
   // Profit (margin) date-range filter for the green profit card
   const [profitStartDate, setProfitStartDate] = useState('');
   const [profitEndDate, setProfitEndDate] = useState('');
@@ -603,7 +617,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
         const baseDesc = d.stationEntries && d.stationEntries.length > 1
           ? `Delivered ${d.litres.toLocaleString()}L across ${d.stationEntries.length} stations: ` + d.stationEntries.map((se, idx) => `${entryStations[idx]?.name || 'Station'} ${se.litres.toLocaleString()}L`).join(', ')
-          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000}L split` : ['lpg', 'lubricant'].some(str => (d.productType || '').toLowerCase().includes(str)) ? `Delivered ${formatProductLabel(d.productType)}` : `Delivered ${d.litres.toLocaleString()}L of ${formatProductLabel(d.productType)}`;
+          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000} K L (PMS & AGO)` : ['lpg', 'lubricant'].some(str => (d.productType || '').toLowerCase().includes(str)) ? `Delivered ${formatProductLabel(d.productType)}` : `Delivered ${d.litres.toLocaleString()}L of ${formatProductLabel(d.productType)}`;
         const deliveryMargin = (d.litres || 0) * marginForDelivery(d);
 
         let stationName = entryStations.map(s => s.name).join(', ');
@@ -626,6 +640,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           amount: d.totalAmount, 
           val: d.totalAmount,
           litres: d.litres || 0,
+          product: formatProductLabel(d.productType),
+          quantity: d.litres || 0,
           margin: deliveryMargin,
           createdBy: d.createdBy || 'System',
           stationName,
@@ -649,19 +665,26 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         receiptImage: p.receiptImage,
         receiptText: p.receiptText
       })),
-      ...customerAdjustments.map(a => ({ 
-        id: `adj-${a.id}`, 
-        date: a.date, 
-        createdAt: a.createdAt,
-        type: 'adjustment' as const, 
-        title: a.type === 'credit' ? 'Credit Memo' : 'Debit Memo',
-        description: shortenManualMemo(a.description, a.type, a.sourceType),
-        documentNo: memoNumberByAdjustment.get(a.id) || '—',
-        amount: a.amount, 
-        val: a.type === 'debit' ? a.amount : -a.amount,
-        createdBy: a.createdBy || 'System',
-        sortOrder: 3
-      }))
+      ...customerAdjustments.map(a => {
+        const fleetExpense =
+          fleetExpenseByAdjustment.get(a.id) ||
+          (a.sourceId ? fleetExpenseByAdjustment.get(`src:${a.sourceId}`) : undefined);
+        return {
+          id: `adj-${a.id}`, 
+          date: a.date, 
+          createdAt: a.createdAt,
+          type: 'adjustment' as const, 
+          title: a.type === 'credit' ? 'Credit Memo' : 'Debit Memo',
+          description: shortenManualMemo(a.description, a.type, a.sourceType),
+          documentNo: memoNumberByAdjustment.get(a.id) || '—',
+          amount: a.amount, 
+          val: a.type === 'debit' ? a.amount : -a.amount,
+          product: fleetExpense ? formatProductLabel(fleetExpense.product || 'Diesel') : '—',
+          quantity: fleetExpense?.litres ?? null,
+          createdBy: a.createdBy || 'System',
+          sortOrder: 3
+        };
+      })
     ];
 
     // Chronologically rearrange by calendar date, same-day transaction types (debits/deliveries first), then entry creation timestamp
@@ -741,7 +764,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return [...filtered].sort(
       (a, b) => dir * (Math.abs(a.val) - Math.abs(b.val)) || b.date - a.date
     );
-  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment]);
+  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment, fleetExpenseByAdjustment]);
 
   // Filtered statement totals: everything below is recalculated from the rows
   // currently visible (type, search and date filters included).
@@ -1032,7 +1055,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     }
     opening = Math.round(opening * 100) / 100;
 
-    type Draft = Omit<CustomerReportRow, 'balance'> & { createdAt: number; sortOrder: number };
+    type Draft = Omit<CustomerReportRow, 'balance' | 'rate'> & { createdAt: number; sortOrder: number };
     const drafts: Draft[] = [];
 
     customerDeliveries.forEach(d => {
@@ -1080,6 +1103,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       const isDebit = a.type === 'debit';
       const reason = (a.description || '').trim();
       const memoLabel = isDebit ? 'Debit Memo' : 'Credit Memo';
+      const fleetExpense =
+        fleetExpenseByAdjustment.get(a.id) ||
+        (a.sourceId ? fleetExpenseByAdjustment.get(`src:${a.sourceId}`) : undefined);
       drafts.push({
         id: `adjustment-${a.id}`,
         date: a.date || 0,
@@ -1089,8 +1115,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         // Fleet memos keep the requested "KDY 340A - fuelling" wording. Manual
         // memos are shortened to "From - name" / "To - name".
         description: shortenManualMemo(reason, a.type, a.sourceType) || memoLabel,
-        product: '—',
-        quantity: null,
+        product: fleetExpense ? formatProductLabel(fleetExpense.product || 'Diesel') : '—',
+        quantity: fleetExpense?.litres ?? null,
         value: isDebit ? amount : -amount,
         debit: isDebit ? amount : 0,
         credit: isDebit ? 0 : amount,
@@ -1133,6 +1159,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       description: draft.description,
       product: draft.product,
       quantity: draft.quantity,
+      rate:
+        draft.quantity != null && draft.quantity > 0 && Math.abs(draft.value) > 0
+          ? Math.abs(draft.value) / draft.quantity
+          : null,
       value: draft.value,
       debit: draft.debit,
       credit: draft.credit,
@@ -1151,9 +1181,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           description: 'Opening Balance',
           product: '—',
           quantity: null,
+          rate: null,
           value: opening,
-          debit: opening > 0 ? opening : 0,
-          credit: opening < 0 ? Math.abs(opening) : 0,
+          debit: opening > 0 ? opening : 0,          credit: opening < 0 ? Math.abs(opening) : 0,
           balance: opening,
           kind: 'opening'
         }
@@ -1278,6 +1308,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     customerPayments,
     customerAdjustments,
     customerFleetExpenses,
+    fleetExpenseByAdjustment,
     customerStations,
     invoiceNumberByDelivery,
     paymentReferenceById,
@@ -1307,9 +1338,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         kind === 'deliveries'
           ? [
               { label: 'Delivered :', value: `${reportQty(totals.deliveriesQty)} L` },
-              { label: 'Amount :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
-              { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
-              { label: 'Fleet :', value: `KES ${reportMoney(totals.fleetValue)}` }
+              { label: 'Value :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
+              { label: 'Truck Fuel :', value: `${reportQty(totals.fleetQty)} L` },
+              { label: 'Truck Cost :', value: `KES ${reportMoney(totals.fleetValue)}` }
             ]
           : kind === 'debits-credits'
             ? [
@@ -1318,8 +1349,10 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 { label: 'Closing Bal :', value: `KES ${reportMoney(totals.closing)}` }
               ]
             : [
-                { label: 'Purchases :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
-                { label: 'Margin :', value: `KES ${reportMoney(totals.margin)}` },
+                { label: 'Delivered :', value: `${reportQty(totals.deliveriesQty)} L` },
+                { label: 'Value :', value: `KES ${reportMoney(totals.deliveriesValue)}` },
+                { label: 'Truck Fuel :', value: `${reportQty(totals.fleetQty)} L` },
+                { label: 'Truck Cost :', value: `KES ${reportMoney(totals.fleetValue)}` },
                 { label: 'Payments :', value: `KES ${reportMoney(totals.payments)}` },
                 { label: 'Closing Bal :', value: `KES ${reportMoney(totals.closing)}` }
               ];
@@ -1329,7 +1362,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         title: REPORT_TITLES[kind],
         leftBoxLines: [
           'Loruk Energy Limited',
-          'T/A Sales & Distribution',
+          'T/A Sales & Distributor',
           'P.O BOX 342',
           `Customer: ${customer.name}`,
           `Customer ID: ${customer.customerId}`,
@@ -1339,7 +1372,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       });
 
       const showBalance = kind !== 'deliveries';
-      const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Amount (KES)'];
+      const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Rate (KES/L)', 'Amount (KES)'];
       if (showBalance) headers.push('Closing Balance (KES)');
 
       const body = report.rows.map(r => {
@@ -1349,6 +1382,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           r.description,
           r.product,
           r.quantity != null ? reportQty(r.quantity) : '',
+          r.rate != null ? reportQty(r.rate) : '',
           r.value !== 0 ? `${r.value < 0 ? '-' : ''}${reportMoney(Math.abs(r.value))}` : ''
         ];
         if (showBalance) {
@@ -1363,24 +1397,24 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         .reduce((sum, r) => sum + r.value, 0);
       const signedMoney = (v: number) => `${v < 0 ? '-' : ''}${reportMoney(Math.abs(v))}`;
       const foot = showBalance
-        ? [['Totals', '', '', '', reportQty(totalQty), signedMoney(accountNet), signedMoney(totals.closing)]]
-        : [['Totals', '', '', '', reportQty(totalQty), reportMoney(report.rows.reduce((sum, r) => sum + r.value, 0))]];
+        ? [['Totals', '', '', '', reportQty(totalQty), '', signedMoney(accountNet), signedMoney(totals.closing)]]
+        : [['Totals', '', '', '', reportQty(totalQty), '', reportMoney(report.rows.reduce((sum, r) => sum + r.value, 0))]];
 
-      // Orientation-aware widths keep every header above its own column.
+      // Orientation-aware widths keep every header above its own column, and
+      // give the date column enough room that "Nov 30, 2026" stays on one line.
       const contentWidth = doc.internal.pageSize.getWidth() - 28;
       const columnFractions = showBalance
         ? (orientation === 'landscape'
-            ? [0.10, 0.13, 0.26, 0.14, 0.11, 0.13, 0.13]
-            : [0.10, 0.13, 0.26, 0.13, 0.10, 0.14, 0.14])
+            ? [0.11, 0.12, 0.24, 0.10, 0.09, 0.09, 0.12, 0.13]
+            : [0.13, 0.12, 0.21, 0.10, 0.09, 0.09, 0.13, 0.13])
         : (orientation === 'landscape'
-            ? [0.11, 0.15, 0.32, 0.16, 0.12, 0.14]
-            : [0.11, 0.15, 0.30, 0.16, 0.12, 0.16]);
+            ? [0.12, 0.13, 0.29, 0.12, 0.10, 0.10, 0.14]
+            : [0.14, 0.13, 0.26, 0.12, 0.10, 0.10, 0.15]);
       const columnStyles: Record<number, { cellWidth: number; halign: 'left' | 'right'; fontStyle?: 'bold' }> = {};
       columnFractions.forEach((fraction, index) => {
         columnStyles[index] = {
           cellWidth: contentWidth * fraction,
-          halign: index >= 4 ? 'right' : 'left',
-          ...(index === 5 ? { fontStyle: 'bold' } : {})
+          halign: index >= 4 ? 'right' : 'left'
         };
       });
 
@@ -1401,12 +1435,13 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           const row = report.rows[data.row.index];
           if (!row) return;
 
-          if (data.column.index === 5 && row.value < 0) {
-            data.cell.styles.textColor = [5, 150, 105]; // credit / receipt
-          } else if (data.column.index === 5 && row.value > 0) {
-            data.cell.styles.textColor = [79, 70, 229]; // debit / invoice
+          // Slightly muted movement colours, close to the closing-balance tone.
+          if (data.column.index === 6 && row.value < 0) {
+            data.cell.styles.textColor = [70, 135, 110]; // credit / receipt
+          } else if (data.column.index === 6 && row.value > 0) {
+            data.cell.styles.textColor = [105, 100, 165]; // debit / invoice
           }
-          if (showBalance && data.column.index === 6 && row.balance != null) {
+          if (showBalance && data.column.index === 7 && row.balance != null) {
             if (row.balance > 0) data.cell.styles.textColor = [79, 70, 229];
             else if (row.balance < 0) data.cell.styles.textColor = [5, 150, 105];
           }
@@ -1427,7 +1462,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     if (!customer) return;
     const report = customerReports[kind];
     const showBalance = kind !== 'deliveries';
-    const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Amount (KES)'];
+    const headers = ['Date', 'Document No', 'Description', 'Product', 'Quantity (L)', 'Rate (KES/L)', 'Amount (KES)'];
     if (showBalance) headers.push('Closing Balance (KES)');
 
     const rows = report.rows.map(r => {
@@ -1437,6 +1472,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         r.description,
         r.product,
         r.quantity != null ? reportQty(r.quantity) : '',
+        r.rate != null ? reportQty(r.rate) : '',
         r.value !== 0 ? r.value.toFixed(2) : ''
       ];
       if (showBalance) cells.push(r.balance != null ? r.balance.toFixed(2) : '');
@@ -2124,6 +2160,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
               Est. Margin: Ksh {statementTotals.deliveryMargin.toLocaleString('en-US', { maximumFractionDigits: 0 })} @ KES {(customer?.profitMargin || 0).toLocaleString()}/L
             </div>
           )}
+          <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+            Truck fuel: {customerReports.complete.totals.fleetQty.toLocaleString('en-US', { maximumFractionDigits: 2 })} L · KES {customerReports.complete.totals.fleetValue.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+          </div>
         </div>
 
         {/* Card 4: Total Payments Received - Green figure, hover border */}
@@ -2384,7 +2423,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       )}
 
       {/* Filter Options & Transaction Log Table - Compressed Header Toolbar */}
-      <div className="glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm transition-colors">
+      <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm transition-colors">
         <div className="p-3 border-b border-theme-border bg-white/[0.02]">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-2">
@@ -2510,6 +2549,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 <th className="modern-th">Document No</th>
                 <th className="modern-th">Activity</th>
                 <th className="modern-th">Description</th>
+                <th className="modern-th">Product</th>
+                <th className="modern-th text-right">Qty (L)</th>
+                <th className="modern-th text-right">Rate (KES/L)</th>
                 <th className="modern-th">Station</th>
                 <th className="modern-th text-right">Amount (KES)</th>
                 <th className="modern-th text-right">Closing Balance (KES)</th>
@@ -2518,7 +2560,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             <tbody className="divide-y divide-theme-border">
               {timelineEvents.length === 0 ? (
                 <tr className="modern-tr">
-                  <td colSpan={7} className="px-6 py-12 text-center text-theme-text-muted text-sm font-medium">
+                  <td colSpan={10} className="px-6 py-12 text-center text-theme-text-muted text-sm font-medium">
                     No matching activity logs registered for this filter set.
                   </td>
                 </tr>
@@ -2528,7 +2570,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                   const { debit, credit } = debitCreditOf(e.val);
                   return (
                     <tr key={e.id} className={`hover:bg-white/[0.04] transition-colors ${isOpening ? 'bg-white/[0.02] border-b-2 border-white/10' : ''}`}>
-                      <td className="modern-td font-mono text-xs text-theme-text-muted">
+                      <td className="modern-td font-mono text-xs text-theme-text-muted whitespace-nowrap">
                         {formatReportDate(e.date)}
                       </td>
                       <td className="modern-td font-mono text-[11px] font-semibold text-theme-text">
@@ -2580,6 +2622,19 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                       <td className="px-4 sm:px-6 py-3.5 text-xs sm:text-sm font-medium text-theme-text-muted max-w-[200px] sm:max-w-[280px]" title={e.description}>
                         <span className="truncate block">{e.description}</span>
                       </td>
+                      <td className="px-4 sm:px-6 py-3.5 text-xs font-semibold text-theme-text whitespace-nowrap">
+                        {e.product || '—'}
+                      </td>
+                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono text-xs text-theme-text whitespace-nowrap tabular-nums">
+                        {e.quantity != null && e.quantity > 0
+                          ? e.quantity.toLocaleString('en-US', { maximumFractionDigits: 2 })
+                          : '—'}
+                      </td>
+                      <td className="px-4 sm:px-6 py-3.5 text-right font-mono text-xs text-theme-text-muted whitespace-nowrap tabular-nums">
+                        {e.quantity != null && e.quantity > 0 && Math.abs(e.amount) > 0
+                          ? (Math.abs(e.amount) / e.quantity).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : '—'}
+                      </td>
                       <td className="px-4 sm:px-6 py-3.5 text-sm text-theme-text">
                         {e.type === 'delivery' && e.stationName ? (
                           e.stationLinks && e.stationLinks.length > 1 ? (
@@ -2610,11 +2665,11 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                       </td>
                       <td className="px-4 sm:px-6 py-3.5 text-right font-mono font-bold text-sm whitespace-nowrap tabular-nums">
                         {debit > 0 ? (
-                          <span className="!text-[#4338CA]">
+                          <span className="!text-indigo-300/80">
                             Ksh {debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         ) : credit > 0 ? (
-                          <span className="!text-[#059669]">
+                          <span className="!text-emerald-300/80">
                             -Ksh {credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         ) : (
@@ -2643,7 +2698,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
             </tbody>
             <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
               <tr className="modern-tr">
-                <td colSpan={5} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
+                <td colSpan={8} className="px-4 sm:px-6 py-4 text-xs font-mono uppercase tracking-wider text-theme-text-muted">
                   Reconciliation Summary &amp; Total Position
                   <span className="ml-2 normal-case tracking-normal font-sans text-[10px] text-theme-text-muted/70">
                     ({timelineEvents.length} visible {timelineEvents.length === 1 ? 'row' : 'rows'})
@@ -2771,7 +2826,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-white truncate">
                           <span className="text-theme-text-muted font-medium">{idx + 1}. </span>
-                          {st.stationName || 'No station'} <span className="text-theme-text-muted font-medium">· {st.productType}</span>
+                          {st.stationName || 'No station'} <span className="text-theme-text-muted font-medium">· {formatProductLabel(st.productType)}</span>
                         </p>
                         <p className="text-[10px] text-theme-text-muted font-mono">{st.litres.toLocaleString('en-US', { maximumFractionDigits: 2 })} L · KES {st.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                       </div>
@@ -2846,7 +2901,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                         ))}
                       </>
                     )}
-                    <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS & AGO (Split)</option>
+                    <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS &amp; AGO</option>
                     <option value="__ADD_NEW_PRODUCT__" className="bg-emerald-500/10 text-emerald-300 font-bold">+ Add New Product...</option>
                   </select>
                 </div>
@@ -2854,13 +2909,13 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 {deliveryProduct === 'Super/Diesel Split' ? (
                   <>
                     <div>
-                      <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres Split (Super/Diesel e.g. 7/3)</label>
+                      <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres — PMS / AGO (e.g. 7/3)</label>
                       <input 
                         type="text" placeholder="e.g. 7/3"
                         value={deliveryLitres} onChange={e => handleLitresChange(e.target.value)}
                         className="w-full px-3.5 py-2.5 glass-panel border border-theme-border dark:border-theme-border rounded-lg text-base text-blue-900 dark:text-blue-50 outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
                       />
-                      <p className="text-xs text-gray-500 mt-1">Multiplies digit by 1000 (e.g. 7/3 = 7000L Super, 3000L Diesel)</p>
+                      <p className="text-xs text-gray-500 mt-1">Multiplies digit by 1000 (e.g. 7/3 = 7,000L PMS, 3,000L AGO)</p>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
                       <div>
