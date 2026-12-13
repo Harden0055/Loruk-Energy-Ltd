@@ -529,6 +529,71 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return map;
   }, [customerFleetExpenses]);
 
+  /**
+   * Product and litres consumed by the truck for a fleet memo.
+   *
+   * The linked fleet expense is authoritative. Historical manual truck memos
+   * (created before auto-posting) carry no link, so they are matched to a
+   * same-day, same-amount fuelling expense for the same registration. A memo
+   * that still cannot be matched keeps the AGO label derived from its wording
+   * and leaves the quantity blank rather than guessing.
+   */
+  const fleetConsumptionForMemo = useMemo(() => {
+    const sameDay = (a?: number, b?: number) => {
+      if (!a || !b) return false;
+      const d1 = new Date(a);
+      const d2 = new Date(b);
+      return (
+        d1.getFullYear() === d2.getFullYear() &&
+        d1.getMonth() === d2.getMonth() &&
+        d1.getDate() === d2.getDate()
+      );
+    };
+
+    return (memo: Adjustment): { product: string; quantity: number | null } => {
+      const linked =
+        fleetExpenseByAdjustment.get(memo.id) ||
+        (memo.sourceId ? fleetExpenseByAdjustment.get(`src:${memo.sourceId}`) : undefined);
+
+      const description = (memo.description || '').toLowerCase();
+      const fuelWords = /fuel|fuelling|fueling|diesel|ago/.test(description);
+      const nonFuelWords = /insurance|loan|salary|maintenance|repair|service/.test(description);
+      const isFuelMemo = fuelWords && !nonFuelWords;
+
+      let expense = linked;
+      if (!expense && isFuelMemo) {
+        const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z])\b/i);
+        const truck = truckMatch ? truckMatch[1].replace(/\s+/g, '').toLowerCase() : '';
+        const candidates = customerFleetExpenses.filter(f => {
+          const categoryIsFuel = !f.category || f.category === 'fuel';
+          if (!categoryIsFuel) return false;
+          if (Math.abs((f.amount || 0) - (memo.amount || 0)) > 0.5) return false;
+          if (!sameDay(f.date, memo.date)) return false;
+          if (!truck) return true;
+          const reg = (f.carRegistration || '').replace(/\s+/g, '').toLowerCase();
+          return !!reg && reg === truck;
+        });
+        if (candidates.length) {
+          // Prefer the earliest identical expense so the choice is deterministic.
+          expense = [...candidates].sort((a, b) => (a.date || 0) - (b.date || 0))[0];
+        }
+      }
+
+      if (!expense) {
+        return { product: isFuelMemo ? 'AGO' : '—', quantity: null };
+      }
+
+      const quantity =
+        expense.litres != null && expense.litres > 0
+          ? expense.litres
+          : expense.rate && expense.amount
+            ? expense.amount / expense.rate
+            : null;
+
+      return { product: formatProductLabel(expense.product || 'Diesel'), quantity };
+    };
+  }, [customerFleetExpenses, fleetExpenseByAdjustment]);
+
   // Profit (margin) date-range filter for the green profit card
   const [profitStartDate, setProfitStartDate] = useState('');
   const [profitEndDate, setProfitEndDate] = useState('');
@@ -666,9 +731,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         receiptText: p.receiptText
       })),
       ...customerAdjustments.map(a => {
-        const fleetExpense =
-          fleetExpenseByAdjustment.get(a.id) ||
-          (a.sourceId ? fleetExpenseByAdjustment.get(`src:${a.sourceId}`) : undefined);
+        const fleet = fleetConsumptionForMemo(a);
         return {
           id: `adj-${a.id}`, 
           date: a.date, 
@@ -679,8 +742,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           documentNo: memoNumberByAdjustment.get(a.id) || '—',
           amount: a.amount, 
           val: a.type === 'debit' ? a.amount : -a.amount,
-          product: fleetExpense ? formatProductLabel(fleetExpense.product || 'Diesel') : '—',
-          quantity: fleetExpense?.litres ?? null,
+          product: fleet.product,
+          quantity: fleet.quantity,
           createdBy: a.createdBy || 'System',
           sortOrder: 3
         };
@@ -764,7 +827,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return [...filtered].sort(
       (a, b) => dir * (Math.abs(a.val) - Math.abs(b.val)) || b.date - a.date
     );
-  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment, fleetExpenseByAdjustment]);
+  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment, fleetConsumptionForMemo]);
 
   // Filtered statement totals: everything below is recalculated from the rows
   // currently visible (type, search and date filters included).
@@ -1103,9 +1166,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       const isDebit = a.type === 'debit';
       const reason = (a.description || '').trim();
       const memoLabel = isDebit ? 'Debit Memo' : 'Credit Memo';
-      const fleetExpense =
-        fleetExpenseByAdjustment.get(a.id) ||
-        (a.sourceId ? fleetExpenseByAdjustment.get(`src:${a.sourceId}`) : undefined);
+      const fleet = fleetConsumptionForMemo(a);
       drafts.push({
         id: `adjustment-${a.id}`,
         date: a.date || 0,
@@ -1115,8 +1176,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         // Fleet memos keep the requested "KDY 340A - fuelling" wording. Manual
         // memos are shortened to "From - name" / "To - name".
         description: shortenManualMemo(reason, a.type, a.sourceType) || memoLabel,
-        product: fleetExpense ? formatProductLabel(fleetExpense.product || 'Diesel') : '—',
-        quantity: fleetExpense?.litres ?? null,
+        product: fleet.product,
+        quantity: fleet.quantity,
         value: isDebit ? amount : -amount,
         debit: isDebit ? amount : 0,
         credit: isDebit ? 0 : amount,
@@ -1308,7 +1369,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     customerPayments,
     customerAdjustments,
     customerFleetExpenses,
-    fleetExpenseByAdjustment,
+    fleetConsumptionForMemo,
     customerStations,
     invoiceNumberByDelivery,
     paymentReferenceById,

@@ -229,8 +229,8 @@ export default function Products() {
           <p className="font-bold text-slate-200">Active Operational Products</p>
           <p className="text-slate-400 leading-relaxed">
             The main application uses the standard operational catalogue:
-            <span className="text-emerald-400 font-semibold ml-1">AGO (Diesel)</span> and
-            <span className="text-teal-300 font-semibold ml-1">PMS (Super)</span> under White Oils,
+            <span className="text-emerald-400 font-semibold ml-1">AGO</span> and
+            <span className="text-teal-300 font-semibold ml-1">PMS</span> under White Oils,
             <span className="text-cyan-300 font-semibold ml-1">LPG</span>,
             <span className="text-indigo-300 font-semibold ml-1">Engine Oil</span> and
             <span className="text-amber-300 font-semibold ml-1">Brake Fluid</span> under Lubricants,
