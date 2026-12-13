@@ -64,13 +64,10 @@ export const setupPdfHeader = async ({ doc, title, leftBoxLines, rightBoxLines }
     leftLineY += 7;
   });
 
-  // Right Box — tinted panel matching the coloured table summaries in the app.
+  // Right summary — plain text aligned in the header (no panel border/tint).
   if (hasRightBox) {
     const rightWidth = contentWidth * 0.4725;
     const rightX = margin + contentWidth - rightWidth;
-    doc.setFillColor(240, 242, 255);
-    doc.setDrawColor(99, 102, 241);
-    doc.roundedRect(rightX, boxY, rightWidth, boxHeight, 3, 3, 'FD');
     let rightLineY = boxY + 10;
 
     rightBoxLines.forEach(line => {
