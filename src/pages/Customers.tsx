@@ -1305,9 +1305,9 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
                 className="mt-0.5 h-4 w-4 rounded border-theme-border text-sky-500 focus:ring-sky-500 cursor-pointer"
               />
               <span>
-                <span className="block text-sm font-semibold text-sky-200">Record fleet fuelling in this customer's ledger</span>
+                <span className="block text-sm font-semibold text-sky-200">Settle fleet fuelling in this customer's debits &amp; credits</span>
                 <span className="block text-[11px] text-gray-500 mt-0.5">
-                  When checked, fuelling and expenses at this customer's stations post a credit memo to their statement. When unchecked, they are only combined with deliveries in the fleet report.
+                  Checked: logging truck fuelling at this customer's station automatically posts a credit memo to their statement. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
                 </span>
               </span>
             </label>
@@ -1638,9 +1638,9 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
                 className="mt-0.5 h-4 w-4 rounded border-theme-border text-sky-500 focus:ring-sky-500 cursor-pointer"
               />
               <span>
-                <span className="block text-sm font-semibold text-sky-200">Record fleet fuelling in this customer's ledger</span>
+                <span className="block text-sm font-semibold text-sky-200">Settle fleet fuelling in this customer's debits &amp; credits</span>
                 <span className="block text-[11px] text-gray-500 mt-0.5">
-                  When checked, fuelling and expenses at this customer's stations post a credit memo to their statement. When unchecked, they are only combined with deliveries in the fleet report.
+                  Checked: logging truck fuelling at this customer's station automatically posts a credit memo to their statement. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
                 </span>
               </span>
             </label>

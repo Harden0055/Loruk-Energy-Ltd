@@ -23,9 +23,10 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
-import { shortenManualMemo, fleetMemoDescription } from '../lib/fleetLedger';
+import { shortenManualMemo, fleetMemoDescription, customerFleetMode } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
+import { useFuelProducts } from '../lib/fuelDb';
 import { useAuth } from '../lib/auth';
 import { format } from 'date-fns';
 import { 
@@ -135,6 +136,7 @@ interface CustomerTimelineEvent {
   litres?: number;
   product?: string;
   quantity?: number | null;
+  rate?: number | null;
   margin?: number;
   createdBy: string;
   stationName?: string;
@@ -193,6 +195,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const { invoices: customerInvoices } = useCustomerInvoices();
   const { expenses: fleetExpenses } = useFleetExpenses();
   const { data: products } = useProducts();
+  const { data: fuelProducts } = useFuelProducts();
   const { stations: allStations } = useStations();
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportData, setExportData] = useState<{ headers: string[]; rows: string[][]; filename: string } | null>(null);
@@ -519,15 +522,29 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   }, [fleetExpenses, customerStations, customerId]);
 
   // A fleet credit memo carries the truck's product and litres, which the
-  // statement shows in the Product / Quantity / Rate columns.
+  // statement shows in the Product / Quantity / Rate columns. Index the *whole*
+  // fleet ledger: a memo's sourceId/adjustmentId points at its expense even
+  // when that expense's station label did not match this customer's stations.
   const fleetExpenseByAdjustment = useMemo(() => {
     const map = new Map<string, FleetExpense>();
-    customerFleetExpenses.forEach(expense => {
+    (fleetExpenses || []).forEach(expense => {
       if (expense.adjustmentId) map.set(expense.adjustmentId, expense);
       if (expense.id) map.set(`src:${expense.id}`, expense);
     });
     return map;
-  }, [customerFleetExpenses]);
+  }, [fleetExpenses]);
+
+  // Delivery litres exist under two storage conventions (current: split halves
+  // ×1000; older records: raw litres) — detect per record by plausible-rate reading.
+  const plausibleLitres = (stored: number, amount: number, preferThousand: boolean): number => {
+    if (!(stored > 0)) return 0;
+    const asThousand = amount / (stored / 1000);
+    const asRaw = amount / stored;
+    const ok = (r: number) => r >= 10 && r <= 10000;
+    if (ok(asThousand)) return stored / 1000;
+    if (ok(asRaw)) return stored;
+    return preferThousand ? stored / 1000 : stored;
+  };
 
   /**
    * Product, litres and rate consumed by the truck for a fleet memo.
@@ -540,7 +557,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
    * from the truck's own average fuel rate; the memo wording alone still labels
    * the product AGO.
    */
-  const fleetConsumptionForMemo = useMemo(() => {
+  const fleetConsumption = useMemo(() => {
     const allFleet = fleetExpenses || [];
     const sameDay = (a?: number, b?: number) => {
       if (!a || !b) return false;
@@ -564,12 +581,21 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       }
       return 0;
     };
-    /** Average KES/L the truck has actually paid when litres were captured. */
+    const latestExpenseWithRate = (filter: (expense: FleetExpense) => boolean): number => {
+      const matches = allFleet.filter(
+        expense => isFuelExpense(expense) && Number(expense.rate) > 0 && filter(expense)
+      );
+      if (!matches.length) return 0;
+      // Most recent fill wins: prices move over time.
+      return Number([...matches].sort((a, b) => (b.date || 0) - (a.date || 0))[0].rate);
+    };
+    /** Average KES/L the truck has actually paid for AGO. */
     const averageRateForTruck = (registration?: string): number => {
       const key = normalizeReg(registration);
       if (!key) return 0;
       let litres = 0;
       let amount = 0;
+      const rates: number[] = [];
       allFleet.forEach(expense => {
         if (!isFuelExpense(expense)) return;
         if (normalizeReg(expense.carRegistration) !== key) return;
@@ -579,8 +605,31 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           litres += expenseLitres;
           amount += expenseAmount;
         }
+        const storedRate = Number(expense.rate);
+        if (Number.isFinite(storedRate) && storedRate > 0) rates.push(storedRate);
       });
-      return litres > 0 ? amount / litres : 0;
+      if (litres > 0) return amount / litres;
+      // Older fills may only have a rate stored (no litres): use its average.
+      return rates.length ? rates.reduce((sum, value) => sum + value, 0) / rates.length : 0;
+    };
+    /** Fleet-wide AGO average, used when the truck has no usable history. */
+    const fleetAgoRate = (): number => {
+      let litres = 0;
+      let amount = 0;
+      const rates: number[] = [];
+      allFleet.forEach(expense => {
+        if (!isFuelExpense(expense)) return;
+        const expenseLitres = litresOf(expense);
+        const expenseAmount = Number(expense.amount) || 0;
+        if (expenseLitres > 0 && expenseAmount > 0) {
+          litres += expenseLitres;
+          amount += expenseAmount;
+        }
+        const storedRate = Number(expense.rate);
+        if (Number.isFinite(storedRate) && storedRate > 0) rates.push(storedRate);
+      });
+      if (litres > 0) return amount / litres;
+      return rates.length ? rates.reduce((sum, value) => sum + value, 0) / rates.length : 0;
     };
     /** Weighted AGO selling rate from this customer's own deliveries. */
     const customerAgoRate = (): number => {
@@ -589,7 +638,12 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       customerDeliveries.forEach(delivery => {
         const product = (delivery.productType || '').toLowerCase();
         if (product.includes('split')) {
-          litres += Number(delivery.dieselLitres) || 0;
+          // Split litres are stored ×1000 in current records, raw in older ones.
+          litres += plausibleLitres(
+            Number(delivery.dieselLitres) || 0,
+            Number(delivery.dieselAmount) || 0,
+            true
+          );
           amount += Number(delivery.dieselAmount) || 0;
         } else if (product.includes('diesel') || product.includes('ago')) {
           litres += Number(delivery.litres) || 0;
@@ -598,66 +652,118 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       });
       return litres > 0 ? amount / litres : 0;
     };
+    /** AGO selling price maintained in the fuel product catalogue. */
+    const productSellingRate = (): number => {
+      const candidates = (fuelProducts || []).filter(product => {
+        const name = `${product.name || ''} ${product.category || ''}`.toLowerCase();
+        return (
+          (name.includes('diesel') || name.includes('ago')) &&
+          Number(product.sellingPrice) > 0
+        );
+      });
+      if (!candidates.length) return 0;
+      const stationNames = customerStations
+        .map(station => (station.name || '').toLowerCase().trim())
+        .filter(Boolean);
+      const atCustomerStation = candidates.filter(product => {
+        const station = (product.stationName || '').toLowerCase().trim();
+        return !!station && stationNames.some(name => name.includes(station) || station.includes(name));
+      });
+      const pool = atCustomerStation.length ? atCustomerStation : candidates;
+      return pool.reduce((sum, product) => sum + Number(product.sellingPrice), 0) / pool.length;
+    };
+    const estimateRate = (registration?: string): number =>
+      averageRateForTruck(registration) ||
+      latestExpenseWithRate(
+        expense => !registration || normalizeReg(expense.carRegistration) === normalizeReg(registration)
+      ) ||
+      fleetAgoRate() ||
+      latestExpenseWithRate(() => true) ||
+      customerAgoRate() ||
+      productSellingRate();
 
-    return (memo: Adjustment): { product: string; quantity: number | null; rate: number | null } => {
-      const linked =
-        fleetExpenseByAdjustment.get(memo.id) ||
-        (memo.sourceId ? fleetExpenseByAdjustment.get(`src:${memo.sourceId}`) : undefined);
-
-      const description = (memo.description || '').toLowerCase();
-      const fuelWords = /fuel|fuelling|fueling|diesel|ago/.test(description);
-      const nonFuelWords = /insurance|loan|salary|maintenance|repair|service/.test(description);
+    const resolve = (
+      description: string,
+      amount: number,
+      date: number | undefined,
+      linked?: FleetExpense
+    ): { product: string; quantity: number | null; rate: number | null } => {
+      const text = (description || '').toLowerCase();
+      const fuelWords = /fuel|fuelling|fueling|diesel|ago/.test(text);
+      const nonFuelWords = /insurance|loan|salary|maintenance|repair|service/.test(text);
       const isFuelMemo = fuelWords && !nonFuelWords;
-      const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z])\b/i);
+      const truckMatch = description.match(/\b([A-Z]{3}\s?\d{3}[A-Z])\b/i);
       const memoReg = truckMatch ? truckMatch[1] : '';
+      const memoAmount = Number(amount) || 0;
 
-      const memoAmount = Number(memo.amount) || 0;
-      const matchesMemo = (expense: FleetExpense) =>
-        isFuelExpense(expense) &&
-        Math.abs((Number(expense.amount) || 0) - memoAmount) <= 0.5 &&
-        sameDay(expense.date, memo.date);
+      const sameAmount = (expense: FleetExpense) =>
+        isFuelExpense(expense) && Math.abs((Number(expense.amount) || 0) - memoAmount) <= 0.5;
 
       let expense = linked;
       if (!expense && isFuelMemo) {
-        // 1. Exact truck + amount + day anywhere in the fleet ledger.
-        const truckMatches = allFleet.filter(
+        // 1. Truck + amount + same day (the usual case).
+        const exact = allFleet.filter(
           candidate =>
-            matchesMemo(candidate) &&
+            sameAmount(candidate) &&
+            sameDay(candidate.date, date) &&
             (!memoReg || normalizeReg(candidate.carRegistration) === normalizeReg(memoReg))
         );
-        // 2. Fall back to amount + day when the registration was not captured.
-        const looseMatches = memoReg ? [] : allFleet.filter(matchesMemo);
-        const candidates = truckMatches.length ? truckMatches : looseMatches;
+        // 2. Amount + same day when the truck was not captured.
+        const dayOnly = exact.length
+          ? []
+          : allFleet.filter(candidate => sameAmount(candidate) && sameDay(candidate.date, date));
+        // 3. Same truck + amount on another day (hand-entered memo dates drift).
+        const truckAnyDay = exact.length || dayOnly.length || !memoReg
+          ? []
+          : allFleet.filter(
+              candidate =>
+                sameAmount(candidate) &&
+                normalizeReg(candidate.carRegistration) === normalizeReg(memoReg)
+            );
+        // 4. Amount alone, closest to the memo date.
+        const amountOnly =
+          exact.length || dayOnly.length || truckAnyDay.length
+            ? []
+            : allFleet.filter(sameAmount);
+        const candidates = exact.length
+          ? exact
+          : dayOnly.length
+            ? dayOnly
+            : truckAnyDay.length
+              ? truckAnyDay
+              : amountOnly;
         if (candidates.length) {
           expense = [...candidates].sort((a, b) => (a.date || 0) - (b.date || 0))[0];
         }
       }
 
       if (!expense) {
-        // No expense record: estimate litres from the truck's own average rate,
-        // then from this customer's AGO selling rate.
-        const estimateRate = averageRateForTruck(memoReg) || customerAgoRate();
+        // No expense record: estimate litres from the truck's own rate, then the
+        // fleet-wide AGO rate, then this customer's selling rate.
+        const rate = estimateRate(memoReg);
+        const pms = /pms|super|petrol/.test(text);
+        const ago = /diesel|ago/.test(text);
         return {
-          product: isFuelMemo ? 'AGO' : '—',
-          quantity: isFuelMemo && estimateRate > 0 && memoAmount > 0 ? memoAmount / estimateRate : null,
-          rate: isFuelMemo && estimateRate > 0 ? estimateRate : null
+          product: isFuelMemo ? (pms ? (ago ? 'PMS & AGO' : 'PMS') : 'AGO') : '—',
+          quantity: isFuelMemo && rate > 0 && memoAmount > 0 ? memoAmount / rate : null,
+          rate: isFuelMemo && rate > 0 ? rate : null
         };
       }
 
       let quantity = litresOf(expense);
       let rate = Number(expense.rate) > 0 ? Number(expense.rate) : 0;
       if (quantity <= 0) {
-        const fallbackRate =
-          rate > 0
-            ? rate
-            : averageRateForTruck(expense.carRegistration || memoReg) || customerAgoRate();
-        if (fallbackRate > 0 && (Number(expense.amount) || 0) > 0) {
-          quantity = Number(expense.amount) / fallbackRate;
+        const fallbackRate = rate > 0
+          ? rate
+          : estimateRate(expense.carRegistration || memoReg);
+        const value = Number(expense.amount) || memoAmount;
+        if (fallbackRate > 0 && value > 0) {
+          quantity = value / fallbackRate;
           rate = fallbackRate;
         }
       }
       if (rate <= 0 && quantity > 0) {
-        rate = (Number(expense.amount) || 0) / quantity;
+        rate = (Number(expense.amount) || memoAmount) / quantity;
       }
 
       return {
@@ -666,7 +772,25 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         rate: rate > 0 ? rate : null
       };
     };
-  }, [fleetExpenses, customerFleetExpenses, fleetExpenseByAdjustment, customerDeliveries]);
+
+    return {
+      /** Resolve product / litres / rate for a fleet credit memo. */
+      forMemo: (memo: Adjustment) => {
+        const linked =
+          fleetExpenseByAdjustment.get(memo.id) ||
+          (memo.sourceId ? fleetExpenseByAdjustment.get(`src:${memo.sourceId}`) : undefined);
+        return resolve(memo.description || '', Number(memo.amount) || 0, memo.date, linked);
+      },
+      /** Resolve product / litres / rate for a raw fleet expense row. */
+      forExpense: (expense: FleetExpense) =>
+        resolve(
+          fleetMemoDescription(expense),
+          Number(expense.amount) || 0,
+          expense.date,
+          expense
+        )
+    };
+  }, [fleetExpenses, fleetExpenseByAdjustment, customerDeliveries, customerStations, fuelProducts]);
 
   // Profit (margin) date-range filter for the green profit card
   const [profitStartDate, setProfitStartDate] = useState('');
@@ -781,6 +905,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           litres: d.litres || 0,
           product: formatProductLabel(d.productType),
           quantity: d.litres || 0,
+          rate: d.litres ? (d.totalAmount || 0) / d.litres : null,
           margin: deliveryMargin,
           createdBy: d.createdBy || 'System',
           stationName,
@@ -805,7 +930,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         receiptText: p.receiptText
       })),
       ...customerAdjustments.map(a => {
-        const fleet = fleetConsumptionForMemo(a);
+        const fleet = fleetConsumption.forMemo(a);
         return {
           id: `adj-${a.id}`, 
           date: a.date, 
@@ -818,6 +943,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           val: a.type === 'debit' ? a.amount : -a.amount,
           product: fleet.product,
           quantity: fleet.quantity,
+          rate: fleet.rate,
           createdBy: a.createdBy || 'System',
           sortOrder: 3
         };
@@ -901,7 +1027,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return [...filtered].sort(
       (a, b) => dir * (Math.abs(a.val) - Math.abs(b.val)) || b.date - a.date
     );
-  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment, fleetConsumptionForMemo]);
+  }, [customerDeliveries, customerPayments, customerAdjustments, customerStations, filterType, searchTerm, startDate, endDate, customer, sortStrategy, invoiceNumberByDelivery, paymentReferenceById, memoNumberByAdjustment, fleetConsumption]);
 
   // Filtered statement totals: everything below is recalculated from the rows
   // currently visible (type, search and date filters included).
@@ -1004,17 +1130,6 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
   // Daily fuel rate KPI: delivery debit (KES) ÷ litres delivered that day, per product.
   // AGO = Diesel, PMS = Super/Petrol. Split deliveries feed both lines from their own halves.
-  // Delivery litres exist under two storage conventions (current: split halves ×1000;
-  // older records: raw litres) — detect per record by plausible-rate reading.
-  const plausibleLitres = (stored: number, amount: number, preferThousand: boolean): number => {
-    if (!(stored > 0)) return 0;
-    const asThousand = amount / (stored / 1000);
-    const asRaw = amount / stored;
-    const ok = (r: number) => r >= 10 && r <= 10000;
-    if (ok(asThousand)) return stored / 1000;
-    if (ok(asRaw)) return stored;
-    return preferThousand ? stored / 1000 : stored;
-  };
   const dailyRateData = useMemo(() => {
     interface DayPoint { key: string; label: string; sortKey: string; agoAmount: number; agoLitres: number; pmsAmount: number; pmsLitres: number; }
     const byDay = new Map<string, DayPoint>();
@@ -1096,27 +1211,43 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return customerPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
   }, [customerPayments]);
 
-  // Profit generated from this customer's deliveries within the selected period (litres × station margin)
+  // Gel-Kapenguria / Gel-Bungoma settle fleet fuelling against delivery profit
+  // instead of a customer credit memo, so their fuel cost reduces the margin.
+  const fleetsMergeWithDeliveries = !!customer && customerFleetMode(customer) === 'deliveries';
+  const fleetFuelCost = (startMs: number | null, endMs: number | null) =>
+    fleetsMergeWithDeliveries
+      ? customerFleetExpenses.reduce((sum, expense) => {
+          if (expense.category && expense.category !== 'fuel') return sum;
+          const date = expense.date || 0;
+          if (startMs != null && date < startMs) return sum;
+          if (endMs != null && date > endMs) return sum;
+          return sum + (Number(expense.amount) || 0);
+        }, 0)
+      : 0;
+
+  // Profit generated from this customer's deliveries within the selected period
+  // (litres × station margin), less truck fuelling where it merges with deliveries.
   const profitInRange = useMemo(() => {
     const startMs = profitStartDate ? parseDateToTimestamp(profitStartDate) - 43200000 : null;
     const endMs = profitEndDate ? parseDateToTimestamp(profitEndDate) + 43200000 : null;
-    return customerDeliveries.reduce((sum, d) => {
+    const margin = customerDeliveries.reduce((sum, d) => {
       if (startMs != null && (d.date || 0) < startMs) return sum;
       if (endMs != null && (d.date || 0) > endMs) return sum;
       return sum + (d.litres || 0) * marginForDelivery(d);
     }, 0);
-  }, [customerDeliveries, customerStations, customer, profitStartDate, profitEndDate]);
+    return margin - fleetFuelCost(startMs, endMs);
+  }, [customerDeliveries, customerStations, customer, profitStartDate, profitEndDate, fleetsMergeWithDeliveries, customerFleetExpenses]);
 
   // Profit margin applied retroactively: every recorded delivery (dated back) earns litres × margin
   const totalMarginValue = useMemo(() => {
     if (!customer) return 0;
-    if (customerStations.length > 0) {
-      return customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0);
-    }
-    const margin = customer.profitMargin || 0;
-    if (margin <= 0) return 0;
-    return customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * margin, 0);
-  }, [customer, customerDeliveries, customerStations]);
+    const margin = customerStations.length > 0
+      ? customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0)
+      : (customer.profitMargin || 0) > 0
+        ? customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * (customer.profitMargin || 0), 0)
+        : 0;
+    return margin - fleetFuelCost(null, null);
+  }, [customer, customerDeliveries, customerStations, fleetsMergeWithDeliveries, customerFleetExpenses]);
 
   const remainingCredit = useMemo(() => {
     if (!customer) return 0;
@@ -1240,7 +1371,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       const isDebit = a.type === 'debit';
       const reason = (a.description || '').trim();
       const memoLabel = isDebit ? 'Debit Memo' : 'Credit Memo';
-      const fleet = fleetConsumptionForMemo(a);
+      const fleet = fleetConsumption.forMemo(a);
       drafts.push({
         id: `adjustment-${a.id}`,
         date: a.date || 0,
@@ -1261,6 +1392,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     customerFleetExpenses.forEach(f => {
       if (!inRange(f.date || 0)) return;
+      // Older fleet entries may have no litres recorded; resolve them from the
+      // expense rate or the truck's own average so the row still shows a quantity.
+      const fleetRow = fleetConsumption.forExpense(f);
       drafts.push({
         id: `fleet-${f.id}`,
         date: f.date || 0,
@@ -1270,8 +1404,8 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         description: fleetMemoDescription(f),
         // Older fleet entries have no product recorded; they are diesel
         // fuelling, matching the Fleet page default.
-        product: formatProductLabel(f.product || 'Diesel'),
-        quantity: f.litres || 0,
+        product: fleetRow.product,
+        quantity: fleetRow.quantity || 0,
         value: f.amount || 0,
         debit: 0,
         credit: 0,
@@ -1443,7 +1577,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     customerPayments,
     customerAdjustments,
     customerFleetExpenses,
-    fleetConsumptionForMemo,
+    fleetConsumption,
     customerStations,
     invoiceNumberByDelivery,
     paymentReferenceById,
@@ -2766,9 +2900,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                           : '—'}
                       </td>
                       <td className="px-4 sm:px-6 py-3.5 text-right font-mono text-xs text-theme-text-muted whitespace-nowrap tabular-nums">
-                        {e.quantity != null && e.quantity > 0 && Math.abs(e.amount) > 0
-                          ? (Math.abs(e.amount) / e.quantity).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                          : '—'}
+                        {(() => {
+                          const rate =
+                            e.rate != null && e.rate > 0
+                              ? e.rate
+                              : e.quantity != null && e.quantity > 0 && Math.abs(e.amount) > 0
+                                ? Math.abs(e.amount) / e.quantity
+                                : null;
+                          return rate != null
+                            ? rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                            : '—';
+                        })()}
                       </td>
                       <td className="px-4 sm:px-6 py-3.5 text-sm text-theme-text">
                         {e.type === 'delivery' && e.stationName ? (
