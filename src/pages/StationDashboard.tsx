@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import {
   useDeliveries,
@@ -14,7 +14,8 @@ import { Adjustment, CustomerStation, Delivery, CustomerInvoice, Payment, Statio
 import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { formatProductLabel } from '../lib/productCatalog';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
-import { isFleetFuelExpense } from '../lib/fleetLedger';
+import { backfillFleetCreditMemos, customerFleetMode, isFleetFuelExpense } from '../lib/fleetLedger';
+import { useAuth } from '../lib/auth';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
 import jsPDF from 'jspdf';
@@ -350,6 +351,23 @@ export default function StationDashboard({
     }
     return customers.find(c => c.id === station?.customerId);
   }, [customers, station, isCombined, combinedCustomerId]);
+
+  // Reconcile fleet credits once per session so the balance shown here matches
+  // the customer statement: credits that are not backed by fuelling logged from
+  // 15 Dec 2026 onward are removed, and new entries stay credited.
+  const { user } = useAuth();
+  const fleetSyncKeys = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!customer || !user) return;
+    if (customerFleetMode(customer) !== 'ledger') return;
+    const key = `v3|${customer.id}`;
+    const storageKey = `fleet_memo_sync_${key}`;
+    if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
+    fleetSyncKeys.current.add(key);
+    backfillFleetCreditMemos(user.email || 'System', undefined, undefined, { customerId: customer.id })
+      .then(() => sessionStorage.setItem(storageKey, '1'))
+      .catch(error => console.warn('Fleet memo sync failed', error));
+  }, [customer, user]);
 
   // ---- Every station belonging to the active customer. In single-station mode
   // this is just the resolved station; in combined mode it is every sibling.

@@ -1263,20 +1263,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   }, [customer, customerDeliveries, customerStations, fleetsMergeWithDeliveries, customerFleetExpenses]);
 
   // Keep the statement in step with fleet fuelling. For ledger-mode customers
-  // this replaces hand-entered "TRUCK - fuelling" memos with memos built from
-  // the fleet expenses themselves (so product, litres and rate are available),
-  // then posts any expense that still has no memo. The sync covers the
-  // customer's whole history, not just the visible period, so credit memos an
-  // older build posted for pre-November fuelling are removed even when the
-  // statement is filtered to a later month. Posting itself is limited to
-  // November 2026 onward by FLEET_CREDIT_START.
+  // this reconciles the customer's whole fleet history: every credit memo that
+  // is not backed by fuelling logged from FLEET_CREDIT_START onward is removed,
+  // so existing fleet credits stop moving the closing balance, and new entries
+  // are posted automatically from the fleet fuelling record.
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || fleetLoading || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
     // Versioned key: bump when the crediting rules change so a browser that
     // already ran an older sync once still reconciles.
-    const key = `v2|${customer.id}`;
+    const key = `v3|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);

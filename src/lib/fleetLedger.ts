@@ -82,22 +82,29 @@ const STATION_PAID_LOAN_INSURANCE: Record<string, string> = {
 };
 
 /**
- * Customer statements credit fleet fuelling from November 2026 onward. Earlier
- * months remain fleet records only, so opening an old statement cannot rewrite
- * historical balances.
+ * Fleet fuelling is credited to the customer only from this point onward.
+ * Everything logged earlier stays in the fleet report and never touches the
+ * customer ledger, so historical closing balances keep their pre-credit value.
  */
-export const FLEET_CREDIT_START = new Date(2026, 10, 1).getTime();
+export const FLEET_CREDIT_START = new Date(2026, 11, 15).getTime();
 
-export function isFleetCreditDate(date?: number): boolean {
-  return (date || 0) >= FLEET_CREDIT_START;
+/**
+ * Whether the expense was logged on or after the crediting start. New entries
+ * carry a createdAt stamp, so a backdated entry logged today still credits;
+ * legacy entries fall back to their fuelling date.
+ */
+export function isFleetCreditEntry(expense: Pick<FleetExpense, 'date' | 'createdAt'>): boolean {
+  const loggedAt = Number(expense.createdAt) || 0;
+  if (loggedAt > 0) return loggedAt >= FLEET_CREDIT_START;
+  return (expense.date || 0) >= FLEET_CREDIT_START;
 }
 
 /** Whether an expense should appear as a credit memo on the customer's ledger. */
 export function fleetExpenseCreditsCustomer(
-  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes' | 'date'>,
+  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes' | 'date' | 'createdAt'>,
   customer?: Pick<Customer, 'name'> | null
 ): boolean {
-  if (!isFleetCreditDate(expense.date)) return false;
+  if (!isFleetCreditEntry(expense)) return false;
   if (isFleetFuelExpense(expense)) return true;
   if (!customer) return false;
   const category = fleetCategory(expense);
@@ -263,6 +270,9 @@ export async function createFleetExpenseWithLedger(
 
   const payload: Omit<FleetExpense, 'id'> = {
     ...data,
+    // Stamp the entry time: fleet crediting applies to fuelling logged from
+    // 15 Dec 2026 onward, even if the fuelling itself is backdated.
+    createdAt: data.createdAt ?? Date.now(),
     category: fleetCategory(data),
     customerId: target?.customer.id,
     customerStationId: target?.station?.id,
@@ -499,16 +509,9 @@ export async function backfillFleetCreditMemos(
     skippedInternal: 0
   };
 
-  // Hand-entered "KDY 340A - fuelling" memos predate automatic posting. When a
-  // fleet expense now exists for the same customer, truck and calendar month,
-  // the manual memo is a stale duplicate: remove it so the fresh memo built
-  // from fleet fuelling (with product, litres and rate) takes its place.
-  const monthKey = (value?: number): string => {
-    if (!value) return '';
-    const d = new Date(value);
-    return `${d.getFullYear()}-${d.getMonth()}`;
-  };
-  const normalizeTruck = (value?: string) => (value || '').replace(/\s+/g, '').toUpperCase();
+  // Hand-entered "KDY 340A - fuelling" memos are fleet credits too. They are
+  // removed along with the automatic ones so the closing balance sheds every
+  // fleet credit, not only the ones this build posted.
   const referencedAdjustments = new Set(
     allFleetExpenses.map(expense => expense.adjustmentId).filter((id): id is string => !!id)
   );
@@ -516,7 +519,8 @@ export async function backfillFleetCreditMemos(
   const manualTruckMemo = (adjustment: Adjustment) => {
     if (!adjustment.id || adjustment.type !== 'credit') return false;
     if (referencedAdjustments.has(adjustment.id)) return false;
-    // A memo that still points at a live fleet expense is already correct.
+    // A memo that still points at a live fleet expense is handled by the
+    // expense loop below.
     const linkedToExpense =
       !!adjustment.sourceId && allFleetExpenses.some(expense => expense.id === adjustment.sourceId);
     if (linkedToExpense) return false;
@@ -525,51 +529,38 @@ export async function backfillFleetCreditMemos(
     return /fuel|fuelling|fueling|diesel|ago/i.test(description);
   };
 
-  // Credit memos that earlier builds generated for pre-November fuelling must
-  // not survive even when their expense link was lost, otherwise they keep
-  // moving the balance. November 2026 is the first credited month.
+  // Fleet credit memos with no fleet expense behind them are stale, whatever
+  // their date. Linked memos are handled by the expense loop below, which keeps
+  // only entries logged from FLEET_CREDIT_START onward.
+  const scopedExpenseIds = new Set(
+    fleetExpenses.map(expense => expense.id).filter((id): id is string => !!id)
+  );
   for (const memo of adjustments) {
     if (!memo.id || memo.sourceType !== 'fleet') continue;
     if (scope?.customerId && memo.customerId !== scope.customerId) continue;
-    if (isFleetCreditDate(memo.date)) continue;
+    if (referencedAdjustments.has(memo.id)) continue;
+    if (memo.sourceId && scopedExpenseIds.has(memo.sourceId)) continue;
     try {
       await deleteAdjustment(memo.id);
       removedMemoIds.add(memo.id);
       result.removed += 1;
     } catch (error) {
-      console.warn('Could not remove pre-November fleet credit memo', memo.id, error);
+      console.warn('Could not remove stale fleet credit memo', memo.id, error);
     }
   }
 
   for (const memo of adjustments.filter(manualTruckMemo)) {
     if (!memo.id || removedMemoIds.has(memo.id)) continue;
     if (scope?.customerId && memo.customerId !== scope.customerId) continue;
-    // A customer-scoped sync checks every month for that customer, so stale
-    // truck memos outside the visible period are replaced too.
+    // A customer-scoped sync checks every month for that customer, so truck
+    // memos outside the visible period are removed too.
     if (!scope?.customerId && !inScope(memo.date)) continue;
-    // Only November 2026 onward participates in fleet crediting.
-    if (!isFleetCreditDate(memo.date)) continue;
-    const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z]?)\b/i);
-    const truck = normalizeTruck(truckMatch?.[1]);
-    const memoMonth = monthKey(memo.date);
-    const hasFleetSource = fleetExpenses.some(expense => {
-      if (!expense.id) return false;
-      if (!isFleetFuelExpense(expense)) return false;
-      if (monthKey(expense.date) !== memoMonth) return false;
-      if (truck && normalizeTruck(expense.carRegistration) !== truck) return false;
-      const target = resolveFleetLedgerTarget(expense.station, ctx);
-      if (!target || target.customer.id !== memo.customerId) return false;
-      // Stale in either settlement mode: ledger customers get a memo rebuilt
-      // from fuelling, merged customers keep fuelling out of debits & credits.
-      return true;
-    });
-    if (!hasFleetSource) continue;
     try {
       await deleteAdjustment(memo.id);
       removedMemoIds.add(memo.id);
       result.removed += 1;
     } catch (error) {
-      console.warn('Could not remove stale manual fleet memo', memo.id, error);
+      console.warn('Could not remove manual fleet credit memo', memo.id, error);
     }
   }
 
@@ -618,10 +609,11 @@ export async function backfillFleetCreditMemos(
       continue;
     }
 
-    // Repairs, salaries, loans/insurance of other trucks and anything else that
-    // is not fuelling stay internal: no customer credit, and remove any credit
-    // that an earlier sync posted for them. The exception is KDY 340A's loan
-    // and insurance, which Bendera pays on Loruk's behalf.
+    // Repairs, salaries, loans/insurance of other trucks, fuelling logged before
+    // fleet crediting started and anything else that is not creditable stay
+    // internal: no customer credit, and remove any credit that an earlier sync
+    // posted for them. The exception is KDY 340A's loan and insurance, which
+    // Bendera pays on Loruk's behalf.
     if (!fleetExpenseCreditsCustomer(expense, target.customer)) {
       result.skippedInternal += 1;
       if (linkedAdjustmentId) {
