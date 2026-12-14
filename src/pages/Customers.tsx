@@ -4,7 +4,7 @@ import { formatCurrency, parseDateToTimestamp, formatReportDate } from '../lib/u
 import { Search, Plus, Trash2, Pencil, AlertTriangle, X, ArrowUpDown, Eye, Truck, Download, RefreshCw, Check, MapPin, Users, Fuel, Coins, TrendingUp, Scale, FileText, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
 import { Customer, CustomerStation } from '../types';
 import { stationNameMatches } from '../lib/stationSeed';
-import { customerFleetMode } from '../lib/fleetLedger';
+import { backfillFleetCreditMemos, customerFleetMode } from '../lib/fleetLedger';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
@@ -1513,6 +1513,19 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
       }, {
          balance: balanceDiff,
       });
+
+      // Apply the debits/credits vs merged-with-deliveries choice to the
+      // customer's existing fleet fuelling right away.
+      try {
+        await backfillFleetCreditMemos(
+          user?.email || 'System',
+          undefined,
+          undefined,
+          { customerId: customer.id }
+        );
+      } catch (syncError) {
+        console.warn('Could not sync fleet credit memos after customer update', syncError);
+      }
       onClose();
     } catch (err) {
       console.error(err);

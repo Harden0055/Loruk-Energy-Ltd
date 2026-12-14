@@ -750,6 +750,9 @@ export default function Fleet({
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="font-bold">Credit memo conversion complete</span>
             <span>{backfillResult.posted} posted</span>
+            {backfillResult.removed > 0 && (
+              <span>{backfillResult.removed} old manual memos replaced</span>
+            )}
             {backfillResult.adopted > 0 && <span>{backfillResult.adopted} existing memo linked</span>}
             <span>{backfillResult.alreadyPosted} already linked</span>
             <span>{backfillResult.skippedDeliveries} report-only</span>
@@ -785,7 +788,7 @@ export default function Fleet({
             onClick={() => setShowBackfillConfirm(true)}
             className="px-3 py-1.5 bg-[#4338CA]/20 hover:bg-[#4338CA]/30 text-[#818CF8] border border-[#4338CA]/40 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
           >
-            Convert All to Credit Memos
+            Sync from Fleet Fuelling
           </button>
         </div>
       )}
@@ -1408,9 +1411,9 @@ export default function Fleet({
       {showBackfillConfirm && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] transition-opacity">
           <div className="glass-panel w-full max-w-md rounded-xl shadow-2xl p-6 border border-theme-border transform transition-all">
-            <h3 className="text-lg font-bold text-theme-text mb-2">Convert Fleet Expenses to Credit Memos</h3>
+            <h3 className="text-lg font-bold text-theme-text mb-2">Sync Credit Memos from Fleet Fuelling</h3>
             <p className="text-sm text-slate-300 mb-3 leading-relaxed">
-              Each expense not yet linked will get a customer credit memo using the truck registration and expense reason.
+              Each expense not yet linked gets a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and amount. Old hand-entered truck memos for the same month are replaced by these entries.
             </p>
             <div className="mb-5 space-y-1.5 rounded-lg border border-theme-border bg-white/[0.02] p-3 text-xs text-slate-300">
               <div className="flex items-center justify-between">
@@ -1440,7 +1443,7 @@ export default function Fleet({
                 onClick={handleBackfillCreditMemos}
                 className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#4338CA] hover:bg-[#3730a3] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
               >
-                {isBackfilling ? 'Converting...' : 'Convert All'}
+                {isBackfilling ? 'Syncing...' : 'Sync Now'}
               </button>
             </div>
           </div>

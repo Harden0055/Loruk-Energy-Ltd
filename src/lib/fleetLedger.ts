@@ -323,6 +323,15 @@ async function loadAllAdjustments(): Promise<Adjustment[]> {
   }
 }
 
+export interface FleetBackfillScope {
+  /** Only rebuild memos for this customer. */
+  customerId?: string;
+  /** Inclusive start (epoch ms) of the statement period. */
+  from?: number;
+  /** Inclusive end (epoch ms) of the statement period. */
+  to?: number;
+}
+
 export interface FleetBackfillResult {
   scanned: number;
   posted: number;
@@ -331,6 +340,8 @@ export interface FleetBackfillResult {
   skippedDeliveries: number;
   unresolved: number;
   failed: number;
+  /** Old hand-entered truck memos replaced by memos built from fleet fuelling. */
+  removed: number;
 }
 
 function sameCalendarDay(a?: number, b?: number): boolean {
@@ -377,11 +388,25 @@ function findMatchingManualMemo(
 export async function backfillFleetCreditMemos(
   userEmail: string,
   context?: FleetLedgerContext,
-  expenses?: FleetExpense[]
+  expenses?: FleetExpense[],
+  scope?: FleetBackfillScope
 ): Promise<FleetBackfillResult> {
   const ctx = context || (await loadLedgerContext());
   const adjustments = ctx.adjustments || (await loadAllAdjustments());
-  const fleetExpenses = expenses || (await loadAllFleetExpenses());
+  const allFleetExpenses = expenses || (await loadAllFleetExpenses());
+  const inScope = (date?: number) => {
+    if (scope?.from != null && (date || 0) < scope.from) return false;
+    if (scope?.to != null && (date || 0) > scope.to) return false;
+    return true;
+  };
+  const fleetExpenses = allFleetExpenses.filter(expense => {
+    if (!inScope(expense.date)) return false;
+    if (scope?.customerId) {
+      const target = resolveFleetLedgerTarget(expense.station, ctx);
+      if (target?.customer.id !== scope.customerId) return false;
+    }
+    return true;
+  });
   const linkedBySource = new Set(
     adjustments
       .filter(a => a.sourceType === 'fleet' && a.sourceId)
@@ -396,8 +421,63 @@ export async function backfillFleetCreditMemos(
     alreadyPosted: 0,
     skippedDeliveries: 0,
     unresolved: 0,
-    failed: 0
+    failed: 0,
+    removed: 0
   };
+
+  // Hand-entered "KDY 340A - fuelling" memos predate automatic posting. When a
+  // fleet expense now exists for the same customer, truck and calendar month,
+  // the manual memo is a stale duplicate: remove it so the fresh memo built
+  // from fleet fuelling (with product, litres and rate) takes its place.
+  const monthKey = (value?: number): string => {
+    if (!value) return '';
+    const d = new Date(value);
+    return `${d.getFullYear()}-${d.getMonth()}`;
+  };
+  const normalizeTruck = (value?: string) => (value || '').replace(/\s+/g, '').toUpperCase();
+  const referencedAdjustments = new Set(
+    allFleetExpenses.map(expense => expense.adjustmentId).filter((id): id is string => !!id)
+  );
+  const removedMemoIds = new Set<string>();
+  const manualTruckMemo = (adjustment: Adjustment) => {
+    if (!adjustment.id || adjustment.type !== 'credit') return false;
+    if (referencedAdjustments.has(adjustment.id)) return false;
+    // A memo that still points at a live fleet expense is already correct.
+    const linkedToExpense =
+      !!adjustment.sourceId && allFleetExpenses.some(expense => expense.id === adjustment.sourceId);
+    if (linkedToExpense) return false;
+    const description = adjustment.description || '';
+    if (!/\b[A-Z]{3}\s?\d{3}[A-Z]?\b/i.test(description)) return false;
+    return /fuel|fuelling|fueling|diesel|ago/i.test(description);
+  };
+
+  for (const memo of adjustments.filter(manualTruckMemo)) {
+    if (!memo.id) continue;
+    if (scope?.customerId && memo.customerId !== scope.customerId) continue;
+    if (!inScope(memo.date)) continue;
+    const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z]?)\b/i);
+    const truck = normalizeTruck(truckMatch?.[1]);
+    const memoMonth = monthKey(memo.date);
+    const hasFleetSource = fleetExpenses.some(expense => {
+      if (!expense.id) return false;
+      if (expense.category && expense.category !== 'fuel') return false;
+      if (monthKey(expense.date) !== memoMonth) return false;
+      if (truck && normalizeTruck(expense.carRegistration) !== truck) return false;
+      const target = resolveFleetLedgerTarget(expense.station, ctx);
+      if (!target || target.customer.id !== memo.customerId) return false;
+      return customerFleetMode(target.customer) === 'ledger';
+    });
+    if (!hasFleetSource) continue;
+    try {
+      await deleteAdjustment(memo.id);
+      removedMemoIds.add(memo.id);
+      result.removed += 1;
+    } catch (error) {
+      console.warn('Could not remove stale manual fleet memo', memo.id, error);
+    }
+  }
+
+  const liveAdjustments = adjustments.filter(a => !a.id || !removedMemoIds.has(a.id));
 
   for (const expense of fleetExpenses) {
     if (!expense.id) continue;
@@ -409,8 +489,10 @@ export async function backfillFleetCreditMemos(
 
     const mode = customerFleetMode(target.customer);
     const linkedAdjustmentId =
-      expense.adjustmentId ||
-      adjustments.find(a => a.sourceType === 'fleet' && a.sourceId === expense.id)?.id;
+      (expense.adjustmentId && liveAdjustments.some(a => a.id === expense.adjustmentId)
+        ? expense.adjustmentId
+        : undefined) ||
+      liveAdjustments.find(a => a.sourceType === 'fleet' && a.sourceId === expense.id)?.id;
     const basePatch: Partial<FleetExpense> = {
       customerId: target.customer.id,
       customerStationId: target.station?.id,
@@ -419,9 +501,20 @@ export async function backfillFleetCreditMemos(
 
     if (mode === 'deliveries') {
       result.skippedDeliveries += 1;
-      if (expense.customerId !== target.customer.id || expense.ledgerMode !== 'deliveries') {
+      // Merged mode keeps fleet fuelling out of the ledger. Remove any memo
+      // left over from when this customer settled fuelling in debits & credits.
+      if (linkedAdjustmentId) {
         try {
-          await updateFleetExpense(expense.id, basePatch);
+          await deleteAdjustment(linkedAdjustmentId);
+          removedMemoIds.add(linkedAdjustmentId);
+          result.removed += 1;
+        } catch (error) {
+          console.warn('Could not remove fleet memo for merged customer', linkedAdjustmentId, error);
+        }
+      }
+      if (expense.adjustmentId || expense.customerId !== target.customer.id || expense.ledgerMode !== 'deliveries') {
+        try {
+          await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: '' });
         } catch (error) {
           console.warn('Could not update fleet expense ledger mode', expense.id, error);
         }
@@ -444,7 +537,7 @@ export async function backfillFleetCreditMemos(
     const manualMatch = findMatchingManualMemo(
       expense,
       target.customer.id,
-      adjustments,
+      liveAdjustments,
       usedManualMemoIds
     );
     if (manualMatch?.id) {

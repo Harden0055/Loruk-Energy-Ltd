@@ -23,7 +23,7 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
-import { shortenManualMemo, fleetMemoDescription, customerFleetMode } from '../lib/fleetLedger';
+import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { useFuelProducts } from '../lib/fuelDb';
@@ -193,7 +193,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const { invoices } = useDailyInvoices();
   const { payments: invoicePaymentsList } = useInvoicePayments();
   const { invoices: customerInvoices } = useCustomerInvoices();
-  const { expenses: fleetExpenses } = useFleetExpenses();
+  const { expenses: fleetExpenses, loading: fleetLoading } = useFleetExpenses();
   const { data: products } = useProducts();
   const { data: fuelProducts } = useFuelProducts();
   const { stations: allStations } = useStations();
@@ -218,6 +218,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [fleetSyncNotice, setFleetSyncNotice] = useState('');
   const [sortStrategy, setSortStrategy] = useState<StatementSort>('latest');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [showCharts, setShowCharts] = useState(false);
@@ -544,6 +545,16 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     if (ok(asThousand)) return stored / 1000;
     if (ok(asRaw)) return stored;
     return preferThousand ? stored / 1000 : stored;
+  };
+  /** Total litres of a delivery; split records store their halves ×1000. */
+  const deliveryLitresOf = (delivery: Delivery): number => {
+    if (delivery.productType === 'Super/Diesel Split') {
+      return (
+        plausibleLitres(Number(delivery.superLitres) || 0, Number(delivery.superAmount) || 0, true) +
+        plausibleLitres(Number(delivery.dieselLitres) || 0, Number(delivery.dieselAmount) || 0, true)
+      );
+    }
+    return Number(delivery.litres) || 0;
   };
 
   /**
@@ -1233,7 +1244,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     const margin = customerDeliveries.reduce((sum, d) => {
       if (startMs != null && (d.date || 0) < startMs) return sum;
       if (endMs != null && (d.date || 0) > endMs) return sum;
-      return sum + (d.litres || 0) * marginForDelivery(d);
+      return sum + deliveryLitresOf(d) * marginForDelivery(d);
     }, 0);
     return margin - fleetFuelCost(startMs, endMs);
   }, [customerDeliveries, customerStations, customer, profitStartDate, profitEndDate, fleetsMergeWithDeliveries, customerFleetExpenses]);
@@ -1242,12 +1253,130 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const totalMarginValue = useMemo(() => {
     if (!customer) return 0;
     const margin = customerStations.length > 0
-      ? customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * marginForDelivery(d), 0)
+      ? customerDeliveries.reduce((sum, d) => sum + deliveryLitresOf(d) * marginForDelivery(d), 0)
       : (customer.profitMargin || 0) > 0
-        ? customerDeliveries.reduce((sum, d) => sum + (d.litres || 0) * (customer.profitMargin || 0), 0)
+        ? customerDeliveries.reduce((sum, d) => sum + deliveryLitresOf(d) * (customer.profitMargin || 0), 0)
         : 0;
     return margin - fleetFuelCost(null, null);
   }, [customer, customerDeliveries, customerStations, fleetsMergeWithDeliveries, customerFleetExpenses]);
+
+  // Keep the statement in step with fleet fuelling. For ledger-mode customers
+  // this replaces hand-entered "TRUCK - fuelling" memos with memos built from
+  // the fleet expenses themselves (so product, litres and rate are available),
+  // then posts any expense that still has no memo. Scoped to this customer and
+  // the visible statement period, or the last 180 days when no period is set.
+  const fleetSyncKeys = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!customer || fleetLoading || !user) return;
+    if (customerFleetMode(customer) !== 'ledger') return;
+    const from = startDate
+      ? parseDateToTimestamp(startDate) - 43200000
+      : Date.now() - 180 * 86400000;
+    const to = endDate
+      ? parseDateToTimestamp(endDate) + 43200000
+      : Date.now() + 86400000;
+    const key = `${customer.id}|${new Date(from).toDateString()}|${new Date(to).toDateString()}`;
+    const storageKey = `fleet_memo_sync_${key}`;
+    if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
+    fleetSyncKeys.current.add(key);
+    let cancelled = false;
+    backfillFleetCreditMemos(user.email || 'System', undefined, undefined, {
+      customerId: customer.id,
+      from,
+      to
+    })
+      .then(result => {
+        if (cancelled) return;
+        sessionStorage.setItem(storageKey, '1');
+        if (result.removed || result.posted || result.adopted) {
+          setFleetSyncNotice(
+            `Fleet fuelling synced: ${result.removed} old memo${result.removed === 1 ? '' : 's'} replaced, ${result.posted} credit memo${result.posted === 1 ? '' : 's'} posted.`
+          );
+        }
+      })
+      .catch(error => console.warn('Fleet memo sync failed', error));
+    return () => {
+      cancelled = true;
+    };
+  }, [customer, fleetLoading, user, startDate, endDate]);
+
+  // Deliveries and fleet fuelling side by side, used by the merge-mode page
+  // and its PDF. Delivery profit is litres × station margin; fleet fuelling is
+  // subtracted from that profit to show the net position.
+  const deliveriesFleetPage = useMemo(() => {
+    const startMs = startDate ? parseDateToTimestamp(startDate) - 43200000 : -Infinity;
+    const endMs = endDate ? parseDateToTimestamp(endDate) + 43200000 : Infinity;
+    const inRange = (ts?: number) => {
+      const value = ts || 0;
+      return value >= startMs && value <= endMs;
+    };
+
+    const deliveryRows = customerDeliveries
+      .filter(d => inRange(d.date))
+      .map(d => {
+        const litres = deliveryLitresOf(d);
+        const amount = Number(d.totalAmount) || 0;
+        const margin = marginForDelivery(d);
+        const invoiceNo = invoiceNumberByDelivery.get(d.id);
+        return {
+          id: d.id,
+          date: d.date || 0,
+          documentNo: invoiceNo ? `INV-${invoiceNo}` : '—',
+          product: formatProductLabel(d.productType),
+          litres,
+          rate: litres > 0 ? amount / litres : null,
+          amount,
+          margin,
+          profit: litres * margin
+        };
+      })
+      .sort((a, b) => a.date - b.date);
+
+    const fleetRows = customerFleetExpenses
+      .filter(f => inRange(f.date) && (!f.category || f.category === 'fuel'))
+      .map(f => {
+        const consumption = fleetConsumption.forExpense(f);
+        return {
+          id: f.id,
+          date: f.date || 0,
+          documentNo: f.adjustmentId ? (memoNumberByAdjustment.get(f.adjustmentId) || '—') : '—',
+          truck: f.carRegistration || '—',
+          station: f.station || '',
+          product: consumption.product,
+          quantity: consumption.quantity || 0,
+          rate: consumption.rate,
+          amount: Number(f.amount) || 0
+        };
+      })
+      .sort((a, b) => a.date - b.date);
+
+    const deliveryLitres = deliveryRows.reduce((sum, row) => sum + row.litres, 0);
+    const deliveryAmount = deliveryRows.reduce((sum, row) => sum + row.amount, 0);
+    const deliveryProfit = deliveryRows.reduce((sum, row) => sum + row.profit, 0);
+    const fleetLitres = fleetRows.reduce((sum, row) => sum + row.quantity, 0);
+    const fleetCost = fleetRows.reduce((sum, row) => sum + row.amount, 0);
+
+    return {
+      deliveryRows,
+      fleetRows,
+      deliveryLitres,
+      deliveryAmount,
+      deliveryProfit,
+      fleetLitres,
+      fleetCost,
+      netProfit: deliveryProfit - fleetCost
+    };
+  }, [
+    customerDeliveries,
+    customerFleetExpenses,
+    startDate,
+    endDate,
+    invoiceNumberByDelivery,
+    memoNumberByAdjustment,
+    fleetConsumption,
+    customerStations,
+    customer
+  ]);
 
   const remainingCredit = useMemo(() => {
     if (!customer) return 0;
@@ -1721,6 +1850,145 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       addPdfFooter(doc, (doc as any).lastAutoTable.finalY + 10);
 
       doc.save(`${REPORT_FILE_PREFIX[kind]}_${customer.customerId}_${format(new Date(), 'yyyyMMdd')}.pdf`);
+    } catch (err) {
+      console.error(err);
+      alert('Could not download report: ' + err);
+    }
+  };
+
+  // PDF for customers whose fleet fuelling is merged with deliveries: the
+  // delivery profit table, the fleet fuelling table, and the net profit.
+  const handleExportProfitFleetPdf = async () => {
+    if (!customer) return;
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const page = deliveriesFleetPage;
+      const periodLabel =
+        startDate || endDate
+          ? `Period: ${startDate ? formatReportDate(parseDateToTimestamp(startDate)) : 'Start'} - ${endDate ? formatReportDate(parseDateToTimestamp(endDate)) : 'Today'}`
+          : 'Period: All Records';
+
+      const currentY = await setupPdfHeader({
+        doc,
+        title: 'DELIVERIES, FLEET & PROFIT',
+        leftBoxLines: [
+          'Loruk Energy Limited',
+          'T/A Sales & Distributor',
+          'P.O BOX 342',
+          `Customer: ${customer.name}`,
+          `Customer ID: ${customer.customerId}`,
+          periodLabel
+        ],
+        rightBoxLines: [
+          { label: 'Delivered :', value: `${reportQty(page.deliveryLitres)} L` },
+          { label: 'Value :', value: `KES ${reportMoney(page.deliveryAmount)}` },
+          { label: 'Profit :', value: `KES ${reportMoney(page.deliveryProfit)}` },
+          { label: 'Truck Fuel :', value: `${reportQty(page.fleetLitres)} L` },
+          { label: 'Truck Cost :', value: `KES ${reportMoney(page.fleetCost)}` },
+          { label: 'Net Profit :', value: `KES ${reportMoney(page.netProfit)}` }
+        ]
+      });
+
+      const headStyles = {
+        fillColor: [245, 245, 245] as [number, number, number],
+        textColor: [0, 0, 0] as [number, number, number],
+        fontStyle: 'normal' as const,
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number]
+      };
+      const bodyStyles = {
+        textColor: [0, 0, 0] as [number, number, number],
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number]
+      };
+      const footStyles = {
+        fillColor: [245, 245, 245] as [number, number, number],
+        textColor: [0, 0, 0] as [number, number, number],
+        fontStyle: 'bold' as const,
+        lineWidth: 0.1,
+        lineColor: [200, 200, 200] as [number, number, number]
+      };
+
+      autoTable(doc, {
+        head: [['Date', 'Document No', 'Product', 'Litres', 'Rate (KES/L)', 'Amount (KES)', 'Margin (KES/L)', 'Profit (KES)']],
+        body: page.deliveryRows.map(row => [
+          formatReportDate(row.date),
+          row.documentNo,
+          row.product,
+          reportQty(row.litres),
+          row.rate != null ? reportQty(row.rate) : '',
+          reportMoney(row.amount),
+          reportMoney(row.margin),
+          reportMoney(row.profit)
+        ]),
+        foot: [['Deliveries total', '', '', reportQty(page.deliveryLitres), '', reportMoney(page.deliveryAmount), '', reportMoney(page.deliveryProfit)]],
+        startY: currentY,
+        theme: 'grid',
+        showFoot: 'lastPage',
+        headStyles,
+        bodyStyles,
+        footStyles,
+        styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
+        columnStyles: {
+          0: { cellWidth: 27 },
+          1: { cellWidth: 25 },
+          2: { cellWidth: 30 },
+          3: { cellWidth: 22, halign: 'right' },
+          4: { cellWidth: 25, halign: 'right' },
+          5: { cellWidth: 30, halign: 'right' },
+          6: { cellWidth: 27, halign: 'right' },
+          7: { cellWidth: 30, halign: 'right' }
+        }
+      });
+
+      // @ts-ignore
+      const fleetStartY = (doc as any).lastAutoTable.finalY + 7;
+
+      autoTable(doc, {
+        head: [['Date', 'Document No', 'Truck', 'Station', 'Product', 'Qty (L)', 'Rate (KES/L)', 'Amount (KES)']],
+        body: page.fleetRows.map(row => [
+          formatReportDate(row.date),
+          row.documentNo,
+          row.truck,
+          row.station,
+          row.product,
+          reportQty(row.quantity),
+          row.rate != null ? reportQty(row.rate) : '',
+          reportMoney(row.amount)
+        ]),
+        foot: [['Fleet fuelling total', '', '', '', '', reportQty(page.fleetLitres), '', reportMoney(page.fleetCost)]],
+        startY: fleetStartY,
+        theme: 'grid',
+        showFoot: 'lastPage',
+        headStyles,
+        bodyStyles,
+        footStyles,
+        styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
+        columnStyles: {
+          0: { cellWidth: 27 },
+          1: { cellWidth: 25 },
+          2: { cellWidth: 30 },
+          3: { cellWidth: 34 },
+          4: { cellWidth: 25 },
+          5: { cellWidth: 22, halign: 'right' },
+          6: { cellWidth: 25, halign: 'right' },
+          7: { cellWidth: 30, halign: 'right' }
+        }
+      });
+
+      // @ts-ignore
+      const netY = (doc as any).lastAutoTable.finalY + 9;
+      doc.setFontSize(11);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(0, 0, 0);
+      doc.text(
+        `Net profit after fleet fuelling: KES ${reportMoney(page.netProfit)}`,
+        14,
+        netY
+      );
+
+      addPdfFooter(doc, netY + 8);
+      doc.save(`Deliveries_Fleet_Profit_${customer.customerId}_${format(new Date(), 'yyyyMMdd')}.pdf`);
     } catch (err) {
       console.error(err);
       alert('Could not download report: ' + err);
@@ -3000,6 +3268,172 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           </table>
         </div>
       </div>
+
+      {fleetSyncNotice && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+          <span className="font-semibold">{fleetSyncNotice}</span>
+          <button
+            type="button"
+            onClick={() => setFleetSyncNotice('')}
+            className="text-[11px] font-semibold underline cursor-pointer text-emerald-300 hover:text-emerald-200"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {fleetsMergeWithDeliveries && (
+        <div className="mt-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-theme-text flex items-center gap-2">
+                <Truck className="w-4 h-4 text-emerald-400" />
+                Deliveries, Fleet Fuelling &amp; Profit
+              </h3>
+              <p className="text-[11px] text-theme-text-muted">
+                Fleet fuelling is merged with deliveries for this customer. Truck fuel cost is deducted from delivery profit.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportProfitFleetPdf}
+              className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export PDF
+            </button>
+          </div>
+
+          <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+            <div className="px-4 py-2.5 border-b border-theme-border flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-theme-text-muted">Deliveries</h4>
+              <span className="text-[11px] text-theme-text-muted">
+                {deliveriesFleetPage.deliveryRows.length} row{deliveriesFleetPage.deliveryRows.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="modern-table">
+                <thead className="border-b border-theme-border">
+                  <tr className="modern-tr">
+                    <th className="modern-th">Date</th>
+                    <th className="modern-th">Document No</th>
+                    <th className="modern-th">Product</th>
+                    <th className="modern-th text-right">Litres</th>
+                    <th className="modern-th text-right">Rate (KES/L)</th>
+                    <th className="modern-th text-right">Amount (KES)</th>
+                    <th className="modern-th text-right">Margin (KES/L)</th>
+                    <th className="modern-th text-right">Profit (KES)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-theme-border">
+                  {deliveriesFleetPage.deliveryRows.length === 0 ? (
+                    <tr className="modern-tr">
+                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-theme-text-muted">
+                        No deliveries in this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    deliveriesFleetPage.deliveryRows.map(row => (
+                      <tr key={row.id} className="modern-tr">
+                        <td className="px-4 py-2.5 text-xs text-theme-text-muted whitespace-nowrap">{formatReportDate(row.date)}</td>
+                        <td className="px-4 py-2.5 text-[11px] font-mono font-semibold text-theme-text whitespace-nowrap">{row.documentNo}</td>
+                        <td className="px-4 py-2.5 text-xs font-semibold text-theme-text whitespace-nowrap">{row.product}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{reportQty(row.litres)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text-muted tabular-nums whitespace-nowrap">{row.rate != null ? reportQty(row.rate) : '—'}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{reportMoney(row.amount)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text-muted tabular-nums whitespace-nowrap">{reportMoney(row.margin)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs font-bold text-emerald-300 tabular-nums whitespace-nowrap">{reportMoney(row.profit)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
+                  <tr className="modern-tr">
+                    <td colSpan={3} className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-theme-text-muted">Delivery totals</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportQty(deliveriesFleetPage.deliveryLitres)}</td>
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.deliveryAmount)}</td>
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-emerald-300 tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.deliveryProfit)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+            <div className="px-4 py-2.5 border-b border-theme-border flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-theme-text-muted">Fleet Fuelling</h4>
+              <span className="text-[11px] text-theme-text-muted">
+                {deliveriesFleetPage.fleetRows.length} row{deliveriesFleetPage.fleetRows.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="modern-table">
+                <thead className="border-b border-theme-border">
+                  <tr className="modern-tr">
+                    <th className="modern-th">Date</th>
+                    <th className="modern-th">Document No</th>
+                    <th className="modern-th">Truck</th>
+                    <th className="modern-th">Station</th>
+                    <th className="modern-th">Product</th>
+                    <th className="modern-th text-right">Qty (L)</th>
+                    <th className="modern-th text-right">Rate (KES/L)</th>
+                    <th className="modern-th text-right">Amount (KES)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-theme-border">
+                  {deliveriesFleetPage.fleetRows.length === 0 ? (
+                    <tr className="modern-tr">
+                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-theme-text-muted">
+                        No fleet fuelling in this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    deliveriesFleetPage.fleetRows.map(row => (
+                      <tr key={row.id} className="modern-tr">
+                        <td className="px-4 py-2.5 text-xs text-theme-text-muted whitespace-nowrap">{formatReportDate(row.date)}</td>
+                        <td className="px-4 py-2.5 text-[11px] font-mono font-semibold text-theme-text whitespace-nowrap">{row.documentNo}</td>
+                        <td className="px-4 py-2.5 text-xs font-bold text-theme-text whitespace-nowrap">{row.truck}</td>
+                        <td className="px-4 py-2.5 text-xs text-theme-text-muted whitespace-nowrap">{row.station || '—'}</td>
+                        <td className="px-4 py-2.5 text-xs font-semibold text-theme-text whitespace-nowrap">{row.product}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{row.quantity > 0 ? reportQty(row.quantity) : '—'}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text-muted tabular-nums whitespace-nowrap">{row.rate != null && row.rate > 0 ? reportQty(row.rate) : '—'}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs font-bold text-rose-300 tabular-nums whitespace-nowrap">{reportMoney(row.amount)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
+                  <tr className="modern-tr">
+                    <td colSpan={5} className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-theme-text-muted">Fleet fuelling total</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportQty(deliveriesFleetPage.fleetLitres)}</td>
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-rose-300 tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.fleetCost)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="glass-panel border border-theme-border rounded-xl px-4 py-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-theme-text-muted">Delivery profit</p>
+              <p className="mt-1 font-mono text-lg font-bold text-emerald-300">Ksh {reportMoney(deliveriesFleetPage.deliveryProfit)}</p>
+            </div>
+            <div className="glass-panel border border-theme-border rounded-xl px-4 py-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-theme-text-muted">Fleet fuelling cost</p>
+              <p className="mt-1 font-mono text-lg font-bold text-rose-300">Ksh {reportMoney(deliveriesFleetPage.fleetCost)}</p>
+            </div>
+            <div className="glass-panel border border-theme-border rounded-xl px-4 py-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-theme-text-muted">Net profit after fleet</p>
+              <p className={`mt-1 font-mono text-lg font-bold ${deliveriesFleetPage.netProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                Ksh {reportMoney(deliveriesFleetPage.netProfit)}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* QUICK MODALS MAP */}
       {activeModal === 'edit_adjustment' && editingAdjustment && (
