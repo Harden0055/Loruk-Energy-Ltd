@@ -759,7 +759,7 @@ export default function Fleet({
             <span>{backfillResult.alreadyPosted} already linked</span>
             <span>{backfillResult.skippedDeliveries} report-only</span>
             {backfillResult.skippedInternal > 0 && (
-              <span>{backfillResult.skippedInternal} internal (not credited)</span>
+              <span>{backfillResult.skippedInternal} not credited</span>
             )}
             {backfillResult.unresolved > 0 && <span>{backfillResult.unresolved} station unresolved</span>}
             {backfillResult.failed > 0 && <span className="text-amber-300">{backfillResult.failed} failed</span>}
@@ -1302,14 +1302,14 @@ export default function Fleet({
                           e.ledgerMode === 'deliveries'
                             ? 'Combined with deliveries in reports only (no ledger memo)'
                             : !shouldCredit
-                              ? 'Internal fleet cost - not credited to the customer'
+                              ? 'Not credited to the customer (pre-November fuelling or internal cost)'
                               : 'Posted to the customer ledger as a credit memo'
                         }
                       >
                         {e.ledgerMode === 'deliveries'
                           ? 'Report only'
                           : !shouldCredit
-                            ? 'Internal'
+                            ? 'No credit'
                             : `CM → ${customers.find(c => c.id === e.customerId)?.name || 'Customer'}`}
                       </span>
                     )}
@@ -1432,7 +1432,7 @@ export default function Fleet({
           <div className="glass-panel w-full max-w-md rounded-xl shadow-2xl p-6 border border-theme-border transform transition-all">
             <h3 className="text-lg font-bold text-theme-text mb-2">Sync Credit Memos from Fleet Fuelling</h3>
             <p className="text-sm text-slate-300 mb-3 leading-relaxed">
-              Fuelling entries get a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and amount. KDY 340A’s loan and insurance are credited to Bendera because Bendera pays them on Loruk’s behalf; other repairs, salaries and non-fuel costs stay internal. Old hand-entered truck memos for the same month are replaced by these entries.
+              Fuelling entries from <strong>November 2026 onward</strong> get a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and rate. KDY 340A’s loan and insurance are credited to Bendera because Bendera pays them on Loruk’s behalf; other repairs, salaries and non-fuel costs stay internal. Old hand-entered truck memos for the same month are replaced by these entries.
             </p>
             <div className="mb-5 space-y-1.5 rounded-lg border border-theme-border bg-white/[0.02] p-3 text-xs text-slate-300">
               <div className="flex items-center justify-between">

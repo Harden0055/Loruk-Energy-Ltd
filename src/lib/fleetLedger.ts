@@ -81,11 +81,23 @@ const STATION_PAID_LOAN_INSURANCE: Record<string, string> = {
   KDY340A: 'Bendera'
 };
 
+/**
+ * Customer statements credit fleet fuelling from November 2026 onward. Earlier
+ * months remain fleet records only, so opening an old statement cannot rewrite
+ * historical balances.
+ */
+export const FLEET_CREDIT_START = new Date(2026, 10, 1).getTime();
+
+export function isFleetCreditDate(date?: number): boolean {
+  return (date || 0) >= FLEET_CREDIT_START;
+}
+
 /** Whether an expense should appear as a credit memo on the customer's ledger. */
 export function fleetExpenseCreditsCustomer(
-  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes'>,
+  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes' | 'date'>,
   customer?: Pick<Customer, 'name'> | null
 ): boolean {
+  if (!isFleetCreditDate(expense.date)) return false;
   if (isFleetFuelExpense(expense)) return true;
   if (!customer) return false;
   const category = fleetCategory(expense);
@@ -514,6 +526,8 @@ export async function backfillFleetCreditMemos(
     if (!memo.id) continue;
     if (scope?.customerId && memo.customerId !== scope.customerId) continue;
     if (!inScope(memo.date)) continue;
+    // Only November 2026 onward participates in fleet crediting.
+    if (!isFleetCreditDate(memo.date)) continue;
     const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z]?)\b/i);
     const truck = normalizeTruck(truckMatch?.[1]);
     const memoMonth = monthKey(memo.date);

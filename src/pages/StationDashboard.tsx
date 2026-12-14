@@ -14,6 +14,7 @@ import { Adjustment, CustomerStation, Delivery, CustomerInvoice, Payment, Statio
 import { formatCurrency, formatLitres, formatReportDate } from '../lib/utils';
 import { formatProductLabel } from '../lib/productCatalog';
 import { stationKey, stationNameMatches } from '../lib/stationSeed';
+import { isFleetFuelExpense } from '../lib/fleetLedger';
 import { isWhiteOilProduct, productBadgeClass } from '../lib/productStyles';
 import { format } from 'date-fns';
 import jsPDF from 'jspdf';
@@ -87,6 +88,7 @@ interface FleetRow {
   truck: string;
   product: string;
   quantity: number;
+  rate: number;
   amount: number;
 }
 
@@ -545,6 +547,7 @@ export default function StationDashboard({
     const matchView = (name?: string) => scopeStations.find(v => stationNameMatches(name, v.name));
     return (fleetExpenses || [])
       .filter(f => !!matchView(f.station))
+      .filter(f => isFleetFuelExpense(f))
       .map(f => ({
         id: f.id,
         date: f.date,
@@ -552,6 +555,12 @@ export default function StationDashboard({
         truck: f.carRegistration || '—',
         product: productLabel(f.product || 'Diesel'),
         quantity: f.litres || 0,
+        rate:
+          Number(f.rate) > 0
+            ? Number(f.rate)
+            : Number(f.litres) > 0
+              ? (Number(f.amount) || 0) / Number(f.litres)
+              : 0,
         amount: f.amount || 0
       }))
       .sort((a, b) => b.date - a.date);
@@ -1194,6 +1203,7 @@ export default function StationDashboard({
         'Truck',
         'Product',
         'Quantity (Litres)',
+        'Rate (KES/L)',
         'Amount (KES)'
       ];
       rows = filteredFleet.map(f => [
@@ -1202,6 +1212,7 @@ export default function StationDashboard({
         f.truck,
         f.product,
         f.quantity.toFixed(2),
+        f.rate > 0 ? f.rate.toFixed(2) : '',
         f.amount.toFixed(2)
       ]);
       filename = `${stationLabel}-fleet-fuelling`;
@@ -1211,6 +1222,7 @@ export default function StationDashboard({
         ...(isCombined ? ['Station'] : []),
         'Product',
         'Quantity (Litres)',
+        'Rate (KES/L)',
         'Margin (KES)',
         'Amount (KES)'
       ];
@@ -1219,6 +1231,7 @@ export default function StationDashboard({
         ...(isCombined ? [r.stationName] : []),
         r.product,
         r.isSplit ? r.quantityLabel : r.litres.toFixed(2),
+        r.litres > 0 ? (r.amount / r.litres).toFixed(2) : '',
         r.margin.toFixed(2),
         r.amount.toFixed(2)
       ]);
@@ -2123,6 +2136,7 @@ export default function StationDashboard({
                   <th className="modern-th text-right" title="Litres, or PMS/AGO thousands for combined deliveries (e.g. 7/3)">
                     Quantity (Litres)
                   </th>
+                  <th className="modern-th text-right">Rate (KES/L)</th>
                   <th className="modern-th text-right">Margin (KES)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
@@ -2130,7 +2144,7 @@ export default function StationDashboard({
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {filteredDeliveries.length === 0 ? (
                   <tr>
-                    <td colSpan={isCombined ? 6 : 5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
                       No deliveries for this filter
                     </td>
                   </tr>
@@ -2158,6 +2172,11 @@ export default function StationDashboard({
                           </span>
                         )}
                       </td>
+                      <td className="modern-td text-right font-mono text-theme-text-muted">
+                        {r.litres > 0
+                          ? (r.amount / r.litres).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : '—'}
+                      </td>
                       <td className="modern-td text-right font-mono font-bold text-amber-300">
                         {r.margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
@@ -2180,6 +2199,7 @@ export default function StationDashboard({
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-emerald-300">
                       {filteredDeliveries.reduce((s, r) => s + r.litres, 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </td>
+                    <td className="px-4 sm:px-6 py-3" />
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-amber-300">
                       {filteredDeliveries.reduce((s, r) => s + r.margin, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
@@ -2362,13 +2382,14 @@ export default function StationDashboard({
                   <th className="modern-th">Truck</th>
                   <th className="modern-th">Product</th>
                   <th className="modern-th text-right">Quantity (Litres)</th>
+                  <th className="modern-th text-right">Rate (KES/L)</th>
                   <th className="modern-th text-right">Amount (KES)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-theme-border text-sm font-medium">
                 {filteredFleet.length === 0 ? (
                   <tr>
-                    <td colSpan={isCombined ? 6 : 5} className="px-6 py-8 text-center text-theme-text-muted text-sm">
+                    <td colSpan={isCombined ? 7 : 6} className="px-6 py-8 text-center text-theme-text-muted text-sm">
                       No fleet fuelling for this filter
                     </td>
                   </tr>
@@ -2390,6 +2411,11 @@ export default function StationDashboard({
                       <td className="modern-td text-right font-mono text-theme-text">
                         {f.quantity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
+                      <td className="modern-td text-right font-mono text-theme-text-muted">
+                        {f.rate > 0
+                          ? f.rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : '—'}
+                      </td>
                       <td className="modern-td text-right font-mono font-bold text-violet-300">
                         {f.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
@@ -2409,6 +2435,7 @@ export default function StationDashboard({
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
                       {filteredFleet.reduce((s, f) => s + f.quantity, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
+                    <td className="px-4 sm:px-6 py-3" />
                     <td className="px-4 sm:px-6 py-3 text-right font-mono font-bold text-violet-300">
                       {filteredFleet.reduce((s, f) => s + f.amount, 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
