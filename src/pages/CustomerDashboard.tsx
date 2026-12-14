@@ -23,7 +23,7 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
-import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos } from '../lib/fleetLedger';
+import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos, isFleetFuelExpense } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
 import { useFuelProducts } from '../lib/fuelDb';
@@ -581,7 +581,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       );
     };
     const normalizeReg = (value?: string) => (value || '').replace(/\s+/g, '').toUpperCase();
-    const isFuelExpense = (expense: FleetExpense) => !expense.category || expense.category === 'fuel';
+    const isFuelExpense = (expense: FleetExpense) => isFleetFuelExpense(expense);
     const litresOf = (expense: FleetExpense): number => {
       const stored = Number(expense.litres);
       if (Number.isFinite(stored) && stored > 0) return stored;
@@ -710,7 +710,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       const sameAmount = (expense: FleetExpense) =>
         isFuelExpense(expense) && Math.abs((Number(expense.amount) || 0) - memoAmount) <= 0.5;
 
-      let expense = linked;
+      // Only a fuel expense can explain truck fuel. A memo linked to a loan,
+      // insurance or other expense is not fuelling and shows no product/litres.
+      let expense = linked && isFuelMemo && isFuelExpense(linked) ? linked : undefined;
       if (!expense && isFuelMemo) {
         // 1. Truck + amount + same day (the usual case).
         const exact = allFleet.filter(
@@ -1228,7 +1230,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const fleetFuelCost = (startMs: number | null, endMs: number | null) =>
     fleetsMergeWithDeliveries
       ? customerFleetExpenses.reduce((sum, expense) => {
-          if (expense.category && expense.category !== 'fuel') return sum;
+          if (!isFleetFuelExpense(expense)) return sum;
           const date = expense.date || 0;
           if (startMs != null && date < startMs) return sum;
           if (endMs != null && date > endMs) return sum;
@@ -1333,7 +1335,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       .sort((a, b) => a.date - b.date);
 
     const fleetRows = customerFleetExpenses
-      .filter(f => inRange(f.date) && (!f.category || f.category === 'fuel'))
+      .filter(f => inRange(f.date) && isFleetFuelExpense(f))
       .map(f => {
         const consumption = fleetConsumption.forExpense(f);
         return {
@@ -1521,6 +1523,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     customerFleetExpenses.forEach(f => {
       if (!inRange(f.date || 0)) return;
+      // Loans, insurance, salaries and repairs are not fuelling: they never
+      // count towards truck fuel litres/cost or the fleet fuelling table.
+      if (!isFleetFuelExpense(f)) return;
       // Older fleet entries may have no litres recorded; resolve them from the
       // expense rate or the truck's own average so the row still shows a quantity.
       const fleetRow = fleetConsumption.forExpense(f);

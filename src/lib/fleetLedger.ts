@@ -49,6 +49,27 @@ export function fleetCategory(expense: Pick<FleetExpense, 'category'>): FleetExp
   return expense.category || 'fuel';
 }
 
+/**
+ * True only for actual fuelling. Loans, insurance, salaries, repairs and other
+ * fleet expenses are billed to the customer as their own memo lines, but they
+ * are not fuel: they carry no product, litres or rate and never count towards
+ * truck fuel consumption. Older records saved before categories existed are
+ * treated as fuel unless their notes name a non-fuel expense.
+ */
+export function isFleetFuelExpense(
+  expense: Pick<FleetExpense, 'category' | 'notes'>
+): boolean {
+  if (expense.category) return expense.category === 'fuel';
+  const notes = (expense.notes || '').toLowerCase();
+  if (
+    /\b(insurance|loan|salary|maintenance|repair|service)\b/.test(notes) &&
+    !/\b(fuel|fuelling|fueling|diesel|ago|pms)\b/.test(notes)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function fleetCategoryLabel(category?: FleetExpenseCategory): string {
   const found = FLEET_EXPENSE_CATEGORIES.find(c => c.value === (category || 'fuel'));
   return found?.label || 'Fuel / Fuelling';
@@ -460,7 +481,7 @@ export async function backfillFleetCreditMemos(
     const memoMonth = monthKey(memo.date);
     const hasFleetSource = fleetExpenses.some(expense => {
       if (!expense.id) return false;
-      if (expense.category && expense.category !== 'fuel') return false;
+      if (!isFleetFuelExpense(expense)) return false;
       if (monthKey(expense.date) !== memoMonth) return false;
       if (truck && normalizeTruck(expense.carRegistration) !== truck) return false;
       const target = resolveFleetLedgerTarget(expense.station, ctx);
