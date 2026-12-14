@@ -13,6 +13,7 @@ import {
   FLEET_EXPENSE_CATEGORIES,
   backfillFleetCreditMemos,
   customerFleetMode,
+  fleetExpenseCreditsCustomer,
   deleteFleetExpenseWithLedger,
   fleetCategory,
   fleetCategoryLabel,
@@ -161,7 +162,8 @@ export default function Fleet({
         if (expense.adjustmentId) return false;
         const target = resolveFleetLedgerTarget(expense.station, ledgerContext);
         if (!target) return false;
-        return customerFleetMode(target.customer) === 'ledger';
+        if (customerFleetMode(target.customer) !== 'ledger') return false;
+        return fleetExpenseCreditsCustomer(expense, target.customer);
       }),
     [expenses, ledgerContext]
   );
@@ -751,11 +753,14 @@ export default function Fleet({
             <span className="font-bold">Credit memo conversion complete</span>
             <span>{backfillResult.posted} posted</span>
             {backfillResult.removed > 0 && (
-              <span>{backfillResult.removed} old manual memos replaced</span>
+              <span>{backfillResult.removed} old/internal memos removed</span>
             )}
             {backfillResult.adopted > 0 && <span>{backfillResult.adopted} existing memo linked</span>}
             <span>{backfillResult.alreadyPosted} already linked</span>
             <span>{backfillResult.skippedDeliveries} report-only</span>
+            {backfillResult.skippedInternal > 0 && (
+              <span>{backfillResult.skippedInternal} internal (not credited)</span>
+            )}
             {backfillResult.unresolved > 0 && <span>{backfillResult.unresolved} station unresolved</span>}
             {backfillResult.failed > 0 && <span className="text-amber-300">{backfillResult.failed} failed</span>}
             <span className="text-emerald-300/80">({backfillResult.scanned} scanned)</span>
@@ -1247,7 +1252,16 @@ export default function Fleet({
             </tr>
           </thead>
           <tbody className="divide-y divide-white/5">
-            {filteredExpenses.map(e => (
+            {filteredExpenses.map(e => {
+              // Fuelling is always credited; KDY 340A's loan/insurance is paid
+              // by Bendera and credited back; everything else is internal.
+              const rowTarget = resolveFleetLedgerTarget(e.station, ledgerContext);
+              const rowCustomer = rowTarget?.customer || customers.find(c => c.id === e.customerId);
+              const shouldCredit =
+                !!rowCustomer &&
+                customerFleetMode(rowCustomer) === 'ledger' &&
+                fleetExpenseCreditsCustomer(e, rowCustomer);
+              return (
               <tr key={e.id} className="hover:bg-white/5 transition-colors duration-300">
                 <td className="modern-td">{format(e.date, 'MMM d, yyyy')}</td>
                 <td className="px-4 py-3 font-semibold text-[#4338CA] hover:text-indigo-300 cursor-pointer hover:underline font-bold transition-colors" onClick={() => onNavigateToTruck?.(e.carRegistration)}>{e.carRegistration}</td>
@@ -1280,22 +1294,26 @@ export default function Fleet({
                     {e.customerId && (
                       <span
                         className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                          e.ledgerMode === 'deliveries'
+                          e.ledgerMode === 'deliveries' || !shouldCredit
                             ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
                             : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                         }`}
                         title={
                           e.ledgerMode === 'deliveries'
                             ? 'Combined with deliveries in reports only (no ledger memo)'
-                            : 'Posted to the customer ledger as a credit memo'
+                            : !shouldCredit
+                              ? 'Internal fleet cost - not credited to the customer'
+                              : 'Posted to the customer ledger as a credit memo'
                         }
                       >
                         {e.ledgerMode === 'deliveries'
                           ? 'Report only'
-                          : `CM → ${customers.find(c => c.id === e.customerId)?.name || 'Customer'}`}
+                          : !shouldCredit
+                            ? 'Internal'
+                            : `CM → ${customers.find(c => c.id === e.customerId)?.name || 'Customer'}`}
                       </span>
                     )}
-                    {!e.adjustmentId && e.ledgerMode !== 'deliveries' && (
+                    {!e.adjustmentId && shouldCredit && (
                       <button
                         type="button"
                         onClick={(ev) => {
@@ -1402,7 +1420,8 @@ export default function Fleet({
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
         </div>
@@ -1413,7 +1432,7 @@ export default function Fleet({
           <div className="glass-panel w-full max-w-md rounded-xl shadow-2xl p-6 border border-theme-border transform transition-all">
             <h3 className="text-lg font-bold text-theme-text mb-2">Sync Credit Memos from Fleet Fuelling</h3>
             <p className="text-sm text-slate-300 mb-3 leading-relaxed">
-              Each expense not yet linked gets a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and amount. Old hand-entered truck memos for the same month are replaced by these entries.
+              Fuelling entries get a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and amount. KDY 340A’s loan and insurance are credited to Bendera because Bendera pays them on Loruk’s behalf; other repairs, salaries and non-fuel costs stay internal. Old hand-entered truck memos for the same month are replaced by these entries.
             </p>
             <div className="mb-5 space-y-1.5 rounded-lg border border-theme-border bg-white/[0.02] p-3 text-xs text-slate-300">
               <div className="flex items-center justify-between">

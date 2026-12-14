@@ -70,6 +70,37 @@ export function isFleetFuelExpense(
   return true;
 }
 
+/**
+ * Non-fuel spend that a station pays on Loruk's behalf and is credited back to
+ * that station. KDY 340A belongs to Bendera but is used by Loruk for logistics,
+ * so Bendera pays its insurance and loan; those amounts are credited to Bendera.
+ * All other non-fuel spend (repairs, salaries, other trucks' insurance/loans,
+ * etc.) is an internal fleet cost and never credits a customer.
+ */
+const STATION_PAID_LOAN_INSURANCE: Record<string, string> = {
+  KDY340A: 'Bendera'
+};
+
+/** Whether an expense should appear as a credit memo on the customer's ledger. */
+export function fleetExpenseCreditsCustomer(
+  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes'>,
+  customer?: Pick<Customer, 'name'> | null
+): boolean {
+  if (isFleetFuelExpense(expense)) return true;
+  if (!customer) return false;
+  const category = fleetCategory(expense);
+  const loanOrInsurance =
+    category === 'loan' ||
+    category === 'insurance' ||
+    (category === 'other' && /\b(loan|insurance)\b/i.test(expense.notes || ''));
+  if (!loanOrInsurance) return false;
+  const registration = (expense.carRegistration || '').replace(/\s+/g, '').toUpperCase();
+  const owner = STATION_PAID_LOAN_INSURANCE[registration];
+  if (!owner) return false;
+  // The customer may be stored as "Bendera filling station", "BSS" or similar.
+  return stationNameMatches(customer.name, owner) || customerMatchesSeed(customer.name || '', owner);
+}
+
 export function fleetCategoryLabel(category?: FleetExpenseCategory): string {
   const found = FLEET_EXPENSE_CATEGORIES.find(c => c.value === (category || 'fuel'));
   return found?.label || 'Fuel / Fuelling';
@@ -229,6 +260,7 @@ export async function createFleetExpenseWithLedger(
   const created = await createFleetExpense(payload);
   const expenseId = extractId(created);
   if (!expenseId || !target || mode !== 'ledger') return created;
+  if (!fleetExpenseCreditsCustomer(payload, target.customer)) return created;
 
   try {
     const adjustmentId = await postCreditMemo(expenseId, target, data, userEmail);
@@ -260,8 +292,11 @@ export async function updateFleetExpenseWithLedger(
     ledgerMode: mode
   };
 
+  const creditable =
+    !!target && mode === 'ledger' && fleetExpenseCreditsCustomer(merged, target.customer);
+
   if (existing.adjustmentId) {
-    if (!target || mode !== 'ledger') {
+    if (!creditable || !target) {
       try {
         await deleteAdjustment(existing.adjustmentId);
       } catch (error) {
@@ -287,7 +322,7 @@ export async function updateFleetExpenseWithLedger(
         console.warn('Could not update linked fleet credit memo', error);
       }
     }
-  } else if (target && mode === 'ledger') {
+  } else if (creditable && target) {
     try {
       const adjustmentId = await postCreditMemo(id, target, merged, userEmail);
       if (adjustmentId) nextData.adjustmentId = adjustmentId;
@@ -363,6 +398,8 @@ export interface FleetBackfillResult {
   failed: number;
   /** Old hand-entered truck memos replaced by memos built from fleet fuelling. */
   removed: number;
+  /** Internal expenses checked but not credited (company costs). */
+  skippedInternal: number;
 }
 
 function sameCalendarDay(a?: number, b?: number): boolean {
@@ -443,7 +480,8 @@ export async function backfillFleetCreditMemos(
     skippedDeliveries: 0,
     unresolved: 0,
     failed: 0,
-    removed: 0
+    removed: 0,
+    skippedInternal: 0
   };
 
   // Hand-entered "KDY 340A - fuelling" memos predate automatic posting. When a
@@ -540,6 +578,31 @@ export async function backfillFleetCreditMemos(
           await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: '' });
         } catch (error) {
           console.warn('Could not update fleet expense ledger mode', expense.id, error);
+        }
+      }
+      continue;
+    }
+
+    // Repairs, salaries, loans/insurance of other trucks and anything else that
+    // is not fuelling stay internal: no customer credit, and remove any credit
+    // that an earlier sync posted for them. The exception is KDY 340A's loan
+    // and insurance, which Bendera pays on Loruk's behalf.
+    if (!fleetExpenseCreditsCustomer(expense, target.customer)) {
+      result.skippedInternal += 1;
+      if (linkedAdjustmentId) {
+        try {
+          await deleteAdjustment(linkedAdjustmentId);
+          removedMemoIds.add(linkedAdjustmentId);
+          result.removed += 1;
+        } catch (error) {
+          console.warn('Could not remove internal fleet credit memo', linkedAdjustmentId, error);
+        }
+      }
+      if (expense.adjustmentId) {
+        try {
+          await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: '' });
+        } catch (error) {
+          console.warn('Could not clear internal fleet memo link', expense.id, error);
         }
       }
       continue;
