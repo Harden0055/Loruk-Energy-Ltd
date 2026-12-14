@@ -465,7 +465,9 @@ export async function backfillFleetCreditMemos(
       if (truck && normalizeTruck(expense.carRegistration) !== truck) return false;
       const target = resolveFleetLedgerTarget(expense.station, ctx);
       if (!target || target.customer.id !== memo.customerId) return false;
-      return customerFleetMode(target.customer) === 'ledger';
+      // Stale in either settlement mode: ledger customers get a memo rebuilt
+      // from fuelling, merged customers keep fuelling out of debits & credits.
+      return true;
     });
     if (!hasFleetSource) continue;
     try {
