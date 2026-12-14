@@ -470,12 +470,15 @@ export async function backfillFleetCreditMemos(
     return true;
   };
   const fleetExpenses = allFleetExpenses.filter(expense => {
-    if (!inScope(expense.date)) return false;
+    // A customer-scoped sync reconciles that customer's whole history, not just
+    // the visible statement period. Otherwise a pre-November credit memo stays
+    // on the ledger (and keeps moving the balance) simply because the user is
+    // looking at a later month.
     if (scope?.customerId) {
       const target = resolveFleetLedgerTarget(expense.station, ctx);
-      if (target?.customer.id !== scope.customerId) return false;
+      return target?.customer.id === scope.customerId;
     }
-    return true;
+    return inScope(expense.date);
   });
   const linkedBySource = new Set(
     adjustments
@@ -522,10 +525,28 @@ export async function backfillFleetCreditMemos(
     return /fuel|fuelling|fueling|diesel|ago/i.test(description);
   };
 
-  for (const memo of adjustments.filter(manualTruckMemo)) {
-    if (!memo.id) continue;
+  // Credit memos that earlier builds generated for pre-November fuelling must
+  // not survive even when their expense link was lost, otherwise they keep
+  // moving the balance. November 2026 is the first credited month.
+  for (const memo of adjustments) {
+    if (!memo.id || memo.sourceType !== 'fleet') continue;
     if (scope?.customerId && memo.customerId !== scope.customerId) continue;
-    if (!inScope(memo.date)) continue;
+    if (isFleetCreditDate(memo.date)) continue;
+    try {
+      await deleteAdjustment(memo.id);
+      removedMemoIds.add(memo.id);
+      result.removed += 1;
+    } catch (error) {
+      console.warn('Could not remove pre-November fleet credit memo', memo.id, error);
+    }
+  }
+
+  for (const memo of adjustments.filter(manualTruckMemo)) {
+    if (!memo.id || removedMemoIds.has(memo.id)) continue;
+    if (scope?.customerId && memo.customerId !== scope.customerId) continue;
+    // A customer-scoped sync checks every month for that customer, so stale
+    // truck memos outside the visible period are replaced too.
+    if (!scope?.customerId && !inScope(memo.date)) continue;
     // Only November 2026 onward participates in fleet crediting.
     if (!isFleetCreditDate(memo.date)) continue;
     const truckMatch = (memo.description || '').match(/\b([A-Z]{3}\s?\d{3}[A-Z]?)\b/i);

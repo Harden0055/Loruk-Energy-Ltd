@@ -1265,34 +1265,31 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   // Keep the statement in step with fleet fuelling. For ledger-mode customers
   // this replaces hand-entered "TRUCK - fuelling" memos with memos built from
   // the fleet expenses themselves (so product, litres and rate are available),
-  // then posts any expense that still has no memo. Scoped to this customer and
-  // the visible statement period, or the last 180 days when no period is set.
+  // then posts any expense that still has no memo. The sync covers the
+  // customer's whole history, not just the visible period, so credit memos an
+  // older build posted for pre-November fuelling are removed even when the
+  // statement is filtered to a later month. Posting itself is limited to
+  // November 2026 onward by FLEET_CREDIT_START.
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || fleetLoading || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
-    const from = startDate
-      ? parseDateToTimestamp(startDate) - 43200000
-      : Date.now() - 180 * 86400000;
-    const to = endDate
-      ? parseDateToTimestamp(endDate) + 43200000
-      : Date.now() + 86400000;
-    const key = `${customer.id}|${new Date(from).toDateString()}|${new Date(to).toDateString()}`;
+    // Versioned key: bump when the crediting rules change so a browser that
+    // already ran an older sync once still reconciles.
+    const key = `v2|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);
     let cancelled = false;
     backfillFleetCreditMemos(user.email || 'System', undefined, undefined, {
-      customerId: customer.id,
-      from,
-      to
+      customerId: customer.id
     })
       .then(result => {
         if (cancelled) return;
         sessionStorage.setItem(storageKey, '1');
         if (result.removed || result.posted || result.adopted) {
           setFleetSyncNotice(
-            `Fleet fuelling synced: ${result.removed} old memo${result.removed === 1 ? '' : 's'} replaced, ${result.posted} credit memo${result.posted === 1 ? '' : 's'} posted.`
+            `Fleet fuelling synced: ${result.removed} memo${result.removed === 1 ? '' : 's'} removed, ${result.posted} credit memo${result.posted === 1 ? '' : 's'} posted.`
           );
         }
       })
@@ -1300,7 +1297,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return () => {
       cancelled = true;
     };
-  }, [customer, fleetLoading, user, startDate, endDate]);
+  }, [customer, fleetLoading, user]);
 
   // Deliveries and fleet fuelling side by side, used by the merge-mode page
   // and its PDF. Delivery profit is litres × station margin; fleet fuelling is
