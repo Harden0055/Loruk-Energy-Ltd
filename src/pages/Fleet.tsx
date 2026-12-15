@@ -1302,7 +1302,7 @@ export default function Fleet({
                           e.ledgerMode === 'deliveries'
                             ? 'Combined with deliveries in reports only (no ledger memo)'
                             : !shouldCredit
-                              ? 'Not credited (fuelling logged before 15 Dec 2026 or internal cost)'
+                              ? 'Not credited to the customer (internal cost)'
                               : 'Posted to the customer ledger as a credit memo'
                         }
                       >
@@ -1432,7 +1432,7 @@ export default function Fleet({
           <div className="glass-panel w-full max-w-md rounded-xl shadow-2xl p-6 border border-theme-border transform transition-all">
             <h3 className="text-lg font-bold text-theme-text mb-2">Sync Credit Memos from Fleet Fuelling</h3>
             <p className="text-sm text-slate-300 mb-3 leading-relaxed">
-              Fuelling <strong>logged from 15 December 2026 onward</strong> gets a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres and rate. Running this sync also removes every earlier fleet credit (including hand-entered truck memos), so closing balances return to the value they had before fleet crediting. KDY 340A’s loan and insurance are credited to Bendera because Bendera pays them on Loruk’s behalf; other repairs, salaries and non-fuel costs stay internal.
+              Every fuelling entry gets a customer credit memo built from the fleet fuelling record, so the statement shows the truck, product, litres, rate and amount. Running this sync replaces hand-entered truck fuelling memos with these entries. KDY 340A’s loan and insurance are credited to Bendera because Bendera pays them on Loruk’s behalf; other repairs, salaries and non-fuel costs stay internal.
             </p>
             <div className="mb-5 space-y-1.5 rounded-lg border border-theme-border bg-white/[0.02] p-3 text-xs text-slate-300">
               <div className="flex items-center justify-between">

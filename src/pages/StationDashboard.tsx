@@ -353,14 +353,13 @@ export default function StationDashboard({
   }, [customers, station, isCombined, combinedCustomerId]);
 
   // Reconcile fleet credits once per session so the balance shown here matches
-  // the customer statement: credits that are not backed by fuelling logged from
-  // 15 Dec 2026 onward are removed, and new entries stay credited.
+  // the customer statement: one credit memo is rebuilt per fuelling entry.
   const { user } = useAuth();
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
-    const key = `v3|${customer.id}`;
+    const key = `v4|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);

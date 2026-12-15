@@ -102,6 +102,41 @@ export function stationNameMatches(storedName: string | undefined | null, target
   return a === b || a.includes(b) || b.includes(a);
 }
 
+/** True when a station label means the customer's off-court (unlisted) point. */
+export function isOffCourtStation(name: string | undefined | null): boolean {
+  return stationKey(name) === 'off court';
+}
+
+/**
+ * Preferred station to pre-select on a delivery form. The station named after
+ * the customer (e.g. "Gel-Bungoma" for customer "Gel - Bungoma") wins, and
+ * off-court stations are only used when they are the customer's only station.
+ * This stops new deliveries defaulting to "Off Court" just because it happens
+ * to be the first record Firestore returns.
+ */
+export function primaryStationFor<T extends { id: string; name: string }>(
+  stations: T[],
+  customerName?: string | null
+): T | undefined {
+  if (!stations.length) return undefined;
+  const onCourt = stations.filter(s => !isOffCourtStation(s.name));
+  const pool = onCourt.length ? onCourt : stations;
+  const customerKey = stationKey(customerName);
+  if (customerKey) {
+    const direct = pool.find(s => {
+      const key = stationKey(s.name);
+      return key && (key === customerKey || customerKey.includes(key) || key.includes(customerKey));
+    });
+    if (direct) return direct;
+  }
+  const words = (customerName || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(word => word.length > 2 && !['filling', 'station', 'limited', 'energy', 'global'].includes(word));
+  const wordMatch = pool.find(s => words.some(word => stationKey(s.name).includes(word)));
+  return wordMatch || pool[0];
+}
+
 export interface MissingStation {
   customerId: string;
   customerName: string;
@@ -119,7 +154,7 @@ export function getMissingStations(
   const existingByCustomer = new Map<string, Set<string>>();
   for (const s of existingStations) {
     const set = existingByCustomer.get(s.customerId) || new Set<string>();
-    set.add(normalizeName(s.name));
+    set.add(stationKey(s.name));
     existingByCustomer.set(s.customerId, set);
   }
 
@@ -129,7 +164,9 @@ export function getMissingStations(
       if (!customerMatchesSeed(customer.name, entry.customer)) continue;
       const set = existingByCustomer.get(customer.id) || new Set<string>();
       for (const stationName of entry.stations) {
-        const key = normalizeName(stationName);
+        // Compare by station key so "Gel - Bungoma" and "Gel-Bungoma" (or
+        // "Off Court"/"Off-Court") never become two records for the same point.
+        const key = stationKey(stationName);
         if (set.has(key)) continue;
         set.add(key);
         missing.push({ customerId: customer.id, customerName: customer.name, stationName });

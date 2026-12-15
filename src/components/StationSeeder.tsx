@@ -1,6 +1,13 @@
 import { useEffect, useRef } from 'react';
-import { useCustomers, useCustomerStations, createCustomerStation } from '../lib/db';
+import {
+  useCustomerInvoices,
+  useCustomers,
+  useCustomerStations,
+  useDeliveries,
+  createCustomerStation
+} from '../lib/db';
 import { getMissingStations } from '../lib/stationSeed';
+import { repairOffCourtStations } from '../lib/stationRepair';
 
 /**
  * Silently ensures every known customer owns its correct filling stations.
@@ -9,24 +16,31 @@ import { getMissingStations } from '../lib/stationSeed';
  * `customer_stations` collection and creates only the missing records. This is
  * what makes each customer's stations available in the delivery dropdown and
  * the per-station dashboards without any manual setup.
+ *
+ * Once the stations are in place it also runs the one-time Off Court repair, so
+ * deliveries that were saved against a duplicate Off Court record return to the
+ * customer's own station (see `stationRepair.ts`).
  */
 export default function StationSeeder() {
   const { customers, loading: customersLoading } = useCustomers();
   const { stations, loading: stationsLoading } = useCustomerStations();
-  const ranRef = useRef(false);
+  const { deliveries = [], loading: deliveriesLoading } = useDeliveries();
+  const { invoices = [], loading: invoicesLoading } = useCustomerInvoices();
+  const seededRef = useRef(false);
+  const repairedRef = useRef(false);
 
   useEffect(() => {
-    if (ranRef.current) return;
+    if (seededRef.current) return;
     if (customersLoading || stationsLoading) return;
     if (!customers || customers.length === 0) return;
 
     const missing = getMissingStations(customers, stations || []);
     if (missing.length === 0) {
-      ranRef.current = true;
+      seededRef.current = true;
       return;
     }
 
-    ranRef.current = true;
+    seededRef.current = true;
     (async () => {
       for (const m of missing) {
         try {
@@ -43,6 +57,34 @@ export default function StationSeeder() {
       }
     })();
   }, [customers, stations, customersLoading, stationsLoading]);
+
+  useEffect(() => {
+    if (repairedRef.current) return;
+    if (customersLoading || stationsLoading || deliveriesLoading || invoicesLoading) return;
+    if (!customers?.length || !stations?.length) return;
+    // Wait for seeding to finish so the repair sees the canonical stations.
+    if (getMissingStations(customers, stations).length > 0) return;
+
+    if (sessionStorage.getItem('offcourt_repair_v1')) {
+      repairedRef.current = true;
+      return;
+    }
+
+    repairedRef.current = true;
+    repairOffCourtStations({ customers, stations, deliveries, invoices })
+      .then(result => {
+        sessionStorage.setItem('offcourt_repair_v1', '1');
+        if (result.changed) {
+          console.info(
+            `[OffCourtRepair] Moved ${result.movedDeliveries} delivery record(s) back to their station and removed ${result.removedStations} duplicate Off Court station(s).`
+          );
+        }
+      })
+      .catch(error => {
+        repairedRef.current = false;
+        console.warn('Off Court repair failed', error);
+      });
+  }, [customers, stations, deliveries, invoices, customersLoading, stationsLoading, deliveriesLoading, invoicesLoading]);
 
   return null;
 }

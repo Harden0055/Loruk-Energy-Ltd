@@ -22,7 +22,7 @@ import {
   useStations,
   addAdjustmentReason
 } from '../lib/operationsDb';
-import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
+import { Customer, CustomerStation, Delivery, Payment, Adjustment, FleetExpense } from '../types';
 import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos, isFleetFuelExpense } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel, isLitreMeasuredProduct } from '../lib/productCatalog';
@@ -71,7 +71,7 @@ import autoTable from 'jspdf-autotable';
 import { setupPdfHeader, addPdfFooter } from '../lib/pdfTemplate';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { QuickAddCustomerStationModal as QuickAddStationModal, QuickAddProductModal, QuickAddAdjustmentReasonModal } from '../components/QuickAddModal';
-import { stationNameMatches } from '../lib/stationSeed';
+import { stationNameMatches, primaryStationFor } from '../lib/stationSeed';
 
 
 // Custom tooltip for the daily fuel-rate chart: rates per product plus the
@@ -809,23 +809,36 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   const [profitStartDate, setProfitStartDate] = useState('');
   const [profitEndDate, setProfitEndDate] = useState('');
 
+  // The station a delivery belongs to, resolved by id first, then by name, then
+  // the only station (legacy untagged records).
+  const stationForDelivery = (d: Delivery): CustomerStation | undefined => {
+    const byId = customerStations.find(s => s.id === d.stationId);
+    if (byId) return byId;
+    const byName = customerStations.find(s => stationNameMatches(s.name, d.stationName));
+    if (byName) return byName;
+    return customerStations.length === 1 ? customerStations[0] : undefined;
+  };
+
   // Profit margin that applies to a delivery: its station's margin, or for older untagged
   // deliveries the single station's margin, or the customer-level margin as final fallback
   const marginForDelivery = (d: Delivery): number => {
-    const st = customerStations.find(s => s.id === d.stationId);
+    const st = stationForDelivery(d);
     if (st) return st.profitMargin || 0;
-    if (customerStations.length === 1) return customerStations[0].profitMargin || 0;
     return customer?.profitMargin ?? 0;
   };
 
-  // When the Log Delivery modal opens, pre-select the customer's first station (if any)
+  // When the Log Delivery modal opens, pre-select the customer's own station
+  // (Gel-Bungoma, Gel-Kapenguria, …) rather than whichever record Firestore
+  // happens to return first. Off Court is never the default unless it is the
+  // customer's only station.
   useEffect(() => {
     if (activeModal === 'delivery' && customerStations.length > 0) {
+      const preferred = primaryStationFor(customerStations, customer?.name);
       setDeliveryStationId(prev =>
-        prev && customerStations.some(s => s.id === prev) ? prev : customerStations[0].id
+        prev && customerStations.some(s => s.id === prev) ? prev : (preferred?.id || customerStations[0].id)
       );
     }
-  }, [activeModal, customerStations]);
+  }, [activeModal, customerStations, customer?.name]);
 
   // Shortcut: after creating a new station from the dropdown, auto-select it once it appears
   useEffect(() => {
@@ -881,10 +894,13 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         // stored station, with a single-station customer absorbing untagged
         // legacy records.
         const entryStations = (d.stationEntries || [])
-          .map((se, idx) => {
+          .map(se => {
             const st = customerStations.find(s => s.id === se.stationId)
               || customerStations.find(s => stationNameMatches(s.name, se.stationName))
-              || customerStations[Math.min(idx, Math.max(customerStations.length - 1, 0))];
+              // A single-station customer absorbs untagged legacy entries. With
+              // several stations, never guess by list position: that is how
+              // deliveries ended up displayed under Off Court.
+              || (customerStations.length === 1 ? customerStations[0] : undefined);
             if (st) return { id: st.id, name: st.name };
             if (se.stationName) return { id: se.stationId || '', name: se.stationName };
             return null;
@@ -1263,17 +1279,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   }, [customer, customerDeliveries, customerStations, fleetsMergeWithDeliveries, customerFleetExpenses]);
 
   // Keep the statement in step with fleet fuelling. For ledger-mode customers
-  // this reconciles the customer's whole fleet history: every credit memo that
-  // is not backed by fuelling logged from FLEET_CREDIT_START onward is removed,
-  // so existing fleet credits stop moving the closing balance, and new entries
-  // are posted automatically from the fleet fuelling record.
+  // this reconciles the customer's whole fuelling history: stale or hand-entered
+  // truck memos are replaced by one credit memo per fleet expense, so the
+  // statement shows the truck, product, litres, rate and amount and the closing
+  // balance always reflects the fuelling log.
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || fleetLoading || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
     // Versioned key: bump when the crediting rules change so a browser that
     // already ran an older sync once still reconciles.
-    const key = `v3|${customer.id}`;
+    const key = `v4|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);
@@ -1309,24 +1325,67 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     const deliveryRows = customerDeliveries
       .filter(d => inRange(d.date))
-      .map(d => {
+      .flatMap(d => {
+        const invoiceNo = invoiceNumberByDelivery.get(d.id);
+        const documentNo = invoiceNo ? `INV-${invoiceNo}` : '—';
+        // A multi-station delivery is split per entry so each station's own
+        // margin is applied to the litres actually delivered there.
+        const entries = (d.stationEntries || []).filter(
+          entry => (entry.litres || 0) > 0 || (entry.amount || 0) > 0
+        );
+        if (entries.length > 1) {
+          return entries.map((entry, index) => {
+            const station =
+              customerStations.find(s => s.id === entry.stationId) ||
+              customerStations.find(s => stationNameMatches(s.name, entry.stationName));
+            const litres = Number(entry.litres) || 0;
+            const amount = Number(entry.amount) || 0;
+            const margin = station ? station.profitMargin || 0 : (customer?.profitMargin ?? 0);
+            return {
+              id: `${d.id}-${index}`,
+              date: d.date || 0,
+              documentNo,
+              station: station?.name || entry.stationName || d.stationName || '',
+              product: formatProductLabel(entry.productType || d.productType),
+              litres,
+              rate: litres > 0 ? amount / litres : null,
+              amount,
+              margin,
+              profit: litres * margin
+            };
+          });
+        }
         const litres = deliveryLitresOf(d);
         const amount = Number(d.totalAmount) || 0;
         const margin = marginForDelivery(d);
-        const invoiceNo = invoiceNumberByDelivery.get(d.id);
-        return {
+        return [{
           id: d.id,
           date: d.date || 0,
-          documentNo: invoiceNo ? `INV-${invoiceNo}` : '—',
+          documentNo,
+          station: stationForDelivery(d)?.name || d.stationName || '',
           product: formatProductLabel(d.productType),
           litres,
           rate: litres > 0 ? amount / litres : null,
           amount,
           margin,
           profit: litres * margin
-        };
+        }];
       })
       .sort((a, b) => a.date - b.date);
+
+    const stationProfits = Array.from(
+      deliveryRows.reduce((map, row) => {
+        const key = row.station || 'Unassigned';
+        const current = map.get(key) || { station: key, litres: 0, amount: 0, profit: 0 };
+        current.litres += row.litres;
+        current.amount += row.amount;
+        current.profit += row.profit;
+        map.set(key, current);
+        return map;
+      }, new Map<string, { station: string; litres: number; amount: number; profit: number }>())
+    )
+      .map(([, value]) => value)
+      .sort((a, b) => a.station.localeCompare(b.station));
 
     const fleetRows = customerFleetExpenses
       .filter(f => inRange(f.date) && isFleetFuelExpense(f))
@@ -1354,6 +1413,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
     return {
       deliveryRows,
+      stationProfits,
       fleetRows,
       deliveryLitres,
       deliveryAmount,
@@ -1909,10 +1969,11 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       };
 
       autoTable(doc, {
-        head: [['Date', 'Document No', 'Product', 'Litres', 'Rate (KES/L)', 'Amount (KES)', 'Margin (KES/L)', 'Profit (KES)']],
+        head: [['Date', 'Document No', 'Station', 'Product', 'Litres', 'Rate (KES/L)', 'Amount (KES)', 'Margin (KES/L)', 'Profit (KES)']],
         body: page.deliveryRows.map(row => [
           formatReportDate(row.date),
           row.documentNo,
+          row.station || '',
           row.product,
           reportQty(row.litres),
           row.rate != null ? reportQty(row.rate) : '',
@@ -1920,7 +1981,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           reportMoney(row.margin),
           reportMoney(row.profit)
         ]),
-        foot: [['Deliveries total', '', '', reportQty(page.deliveryLitres), '', reportMoney(page.deliveryAmount), '', reportMoney(page.deliveryProfit)]],
+        foot: [['Deliveries total', '', '', '', reportQty(page.deliveryLitres), '', reportMoney(page.deliveryAmount), '', reportMoney(page.deliveryProfit)]],
         startY: currentY,
         theme: 'grid',
         showFoot: 'lastPage',
@@ -1929,14 +1990,15 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         footStyles,
         styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
         columnStyles: {
-          0: { cellWidth: 27 },
-          1: { cellWidth: 25 },
+          0: { cellWidth: 25 },
+          1: { cellWidth: 23 },
           2: { cellWidth: 30 },
-          3: { cellWidth: 22, halign: 'right' },
-          4: { cellWidth: 25, halign: 'right' },
-          5: { cellWidth: 30, halign: 'right' },
-          6: { cellWidth: 27, halign: 'right' },
-          7: { cellWidth: 30, halign: 'right' }
+          3: { cellWidth: 27 },
+          4: { cellWidth: 20, halign: 'right' },
+          5: { cellWidth: 24, halign: 'right' },
+          6: { cellWidth: 28, halign: 'right' },
+          7: { cellWidth: 26, halign: 'right' },
+          8: { cellWidth: 28, halign: 'right' }
         }
       });
 
@@ -1972,6 +2034,33 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
           5: { cellWidth: 22, halign: 'right' },
           6: { cellWidth: 25, halign: 'right' },
           7: { cellWidth: 30, halign: 'right' }
+        }
+      });
+
+      // @ts-ignore
+      const stationStartY = (doc as any).lastAutoTable.finalY + 7;
+
+      autoTable(doc, {
+        head: [['Station', 'Litres delivered', 'Value (KES)', 'Profit payable to truck (KES)']],
+        body: page.stationProfits.map(row => [
+          row.station,
+          reportQty(row.litres),
+          reportMoney(row.amount),
+          reportMoney(row.profit)
+        ]),
+        foot: [['Total profit payable', reportQty(page.deliveryLitres), reportMoney(page.deliveryAmount), reportMoney(page.deliveryProfit)]],
+        startY: stationStartY,
+        theme: 'grid',
+        showFoot: 'lastPage',
+        headStyles,
+        bodyStyles,
+        footStyles,
+        styles: { fontSize: 8, cellPadding: 1.6, overflow: 'linebreak' },
+        columnStyles: {
+          0: { cellWidth: 80 },
+          1: { cellWidth: 45, halign: 'right' },
+          2: { cellWidth: 45, halign: 'right' },
+          3: { cellWidth: 60, halign: 'right' }
         }
       });
 
@@ -2290,7 +2379,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     // multi-station delivery can never save a page with a blank station.
     if (!entry && customerStations.length > 0) {
       const used = new Set(deliveryPages.map(p => p.stationId).filter(Boolean));
-      const next = customerStations.find(s => !used.has(s.id)) || customerStations[0];
+      const next = customerStations.find(s => !used.has(s.id))
+        || primaryStationFor(customerStations, customer?.name)
+        || customerStations[0];
       setDeliveryStationId(next.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3316,6 +3407,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                   <tr className="modern-tr">
                     <th className="modern-th">Date</th>
                     <th className="modern-th">Document No</th>
+                    <th className="modern-th">Station</th>
                     <th className="modern-th">Product</th>
                     <th className="modern-th text-right">Litres</th>
                     <th className="modern-th text-right">Rate (KES/L)</th>
@@ -3327,7 +3419,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 <tbody className="divide-y divide-theme-border">
                   {deliveriesFleetPage.deliveryRows.length === 0 ? (
                     <tr className="modern-tr">
-                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-theme-text-muted">
+                      <td colSpan={9} className="px-4 py-8 text-center text-xs text-theme-text-muted">
                         No deliveries in this period.
                       </td>
                     </tr>
@@ -3336,6 +3428,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                       <tr key={row.id} className="modern-tr">
                         <td className="px-4 py-2.5 text-xs text-theme-text-muted whitespace-nowrap">{formatReportDate(row.date)}</td>
                         <td className="px-4 py-2.5 text-[11px] font-mono font-semibold text-theme-text whitespace-nowrap">{row.documentNo}</td>
+                        <td className="px-4 py-2.5 text-xs font-semibold text-theme-text whitespace-nowrap">{row.station || '—'}</td>
                         <td className="px-4 py-2.5 text-xs font-semibold text-theme-text whitespace-nowrap">{row.product}</td>
                         <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{reportQty(row.litres)}</td>
                         <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text-muted tabular-nums whitespace-nowrap">{row.rate != null ? reportQty(row.rate) : '—'}</td>
@@ -3348,7 +3441,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                 </tbody>
                 <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
                   <tr className="modern-tr">
-                    <td colSpan={3} className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-theme-text-muted">Delivery totals</td>
+                    <td colSpan={4} className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-theme-text-muted">Delivery totals</td>
                     <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportQty(deliveriesFleetPage.deliveryLitres)}</td>
                     <td className="px-4 py-3" />
                     <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.deliveryAmount)}</td>
@@ -3409,6 +3502,53 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                     <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportQty(deliveriesFleetPage.fleetLitres)}</td>
                     <td className="px-4 py-3" />
                     <td className="px-4 py-3 text-right font-mono text-xs font-bold text-rose-300 tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.fleetCost)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          <div className="table-colored glass-panel border border-theme-border rounded-xl overflow-hidden shadow-sm">
+            <div className="px-4 py-2.5 border-b border-theme-border">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-theme-text-muted">Profit by station</h4>
+              <p className="text-[11px] text-theme-text-muted mt-0.5">
+                Litres delivered × that station's profit margin = profit payable to the truck.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="modern-table">
+                <thead className="border-b border-theme-border">
+                  <tr className="modern-tr">
+                    <th className="modern-th">Station</th>
+                    <th className="modern-th text-right">Litres</th>
+                    <th className="modern-th text-right">Value (KES)</th>
+                    <th className="modern-th text-right">Profit (KES)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-theme-border">
+                  {deliveriesFleetPage.stationProfits.length === 0 ? (
+                    <tr className="modern-tr">
+                      <td colSpan={4} className="px-4 py-6 text-center text-xs text-theme-text-muted">
+                        No station profit in this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    deliveriesFleetPage.stationProfits.map(row => (
+                      <tr key={row.station} className="modern-tr">
+                        <td className="px-4 py-2.5 text-xs font-semibold text-theme-text whitespace-nowrap">{row.station}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{reportQty(row.litres)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs text-theme-text tabular-nums whitespace-nowrap">{reportMoney(row.amount)}</td>
+                        <td className="px-4 py-2.5 text-right font-mono text-xs font-bold text-emerald-300 tabular-nums whitespace-nowrap">{reportMoney(row.profit)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot className="border-t-2 border-white/10 bg-white/[0.02]">
+                  <tr className="modern-tr">
+                    <td className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-theme-text-muted">Total profit payable</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportQty(deliveriesFleetPage.deliveryLitres)}</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-theme-text tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.deliveryAmount)}</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs font-bold text-emerald-300 tabular-nums whitespace-nowrap">{reportMoney(deliveriesFleetPage.deliveryProfit)}</td>
                   </tr>
                 </tfoot>
               </table>

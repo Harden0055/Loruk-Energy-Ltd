@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { X, Truck, Building2, UserPlus, Check, Plus, MapPin, Box } from 'lucide-react';
-import { createTruck, createCustomer, createCustomerStation } from '../lib/db';
+import { createTruck, createCustomer, createCustomerStation, useCustomerStations } from '../lib/db';
 import { addStation, addProduct, addAdjustmentReason } from '../lib/operationsDb';
 import { PRODUCT_CATEGORIES } from '../lib/productCatalog';
+import { stationKey } from '../lib/stationSeed';
 
 interface QuickAddTruckModalProps {
   isOpen: boolean;
@@ -444,6 +445,7 @@ interface QuickAddCustomerStationModalProps {
  * to a customer directly from the delivery form's station dropdown.
  */
 export function QuickAddCustomerStationModal({ isOpen, customerId, customerName, onClose, onCreated }: QuickAddCustomerStationModalProps) {
+  const { stations: allCustomerStations = [] } = useCustomerStations();
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
   const [profitMargin, setProfitMargin] = useState('');
@@ -457,6 +459,18 @@ export function QuickAddCustomerStationModal({ isOpen, customerId, customerName,
     const cleanName = name.trim();
     if (!cleanName) {
       setError('Station name is required');
+      return;
+    }
+
+    // Merge instead of duplicating: "Off Court", "Off-Court" and "off court"
+    // are the same station, and a second record would split its deliveries.
+    const key = stationKey(cleanName);
+    const existing = allCustomerStations.find(
+      s => s.customerId === customerId && stationKey(s.name) === key
+    );
+    if (existing) {
+      onCreated(existing.name);
+      onClose();
       return;
     }
 

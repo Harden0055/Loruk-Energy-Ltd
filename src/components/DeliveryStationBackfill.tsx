@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useCustomerStations, useDeliveries, updateDelivery } from '../lib/db';
-import { stationNameMatches } from '../lib/stationSeed';
+import { isOffCourtStation, stationNameMatches } from '../lib/stationSeed';
 import { CustomerStation, Delivery } from '../types';
 
 /**
@@ -50,6 +50,17 @@ export default function DeliveryStationBackfill() {
           .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         if (customerStations.length === 0) continue;
 
+        // Off Court deliveries are reconciled by the dedicated repair pass in
+        // StationSeeder, which knows which single off-court transaction to keep.
+        // Leave them untouched here so the two passes never fight.
+        const touchesOffCourt =
+          isOffCourtStation(d.stationName) ||
+          (d.stationEntries || []).some(entry => isOffCourtStation(entry.stationName));
+        if (touchesOffCourt) continue;
+
+        const onCourt = customerStations.filter(s => !isOffCourtStation(s.name));
+        const fallbackStations = onCourt.length ? onCourt : customerStations;
+
         const findByName = (name?: string) =>
           customerStations.find(s => stationNameMatches(name, s.name));
 
@@ -59,7 +70,7 @@ export default function DeliveryStationBackfill() {
             const matched =
               customerStations.find(s => s.id === entry.stationId) ||
               findByName(entry.stationName) ||
-              customerStations[Math.min(index, customerStations.length - 1)];
+              fallbackStations[Math.min(index, fallbackStations.length - 1)];
             const stationId = matched?.id || entry.stationId || '';
             const stationName = matched?.name || entry.stationName || '';
             if (stationId !== (entry.stationId || '') || stationName !== (entry.stationName || '')) {
@@ -87,7 +98,7 @@ export default function DeliveryStationBackfill() {
         const matched =
           customerStations.find(s => s.id === d.stationId) ||
           findByName(d.stationName) ||
-          customerStations[0];
+          fallbackStations[0];
         if (
           matched &&
           (d.stationId !== matched.id || d.stationName !== matched.name)

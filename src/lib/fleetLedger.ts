@@ -82,29 +82,14 @@ const STATION_PAID_LOAN_INSURANCE: Record<string, string> = {
 };
 
 /**
- * Fleet fuelling is credited to the customer only from this point onward.
- * Everything logged earlier stays in the fleet report and never touches the
- * customer ledger, so historical closing balances keep their pre-credit value.
+ * Every fleet fuelling entry is credited to the customer that owns the station.
+ * The whole fuelling history counts, so the closing balance always reflects the
+ * litres recorded on the Fleet Fuelling page.
  */
-export const FLEET_CREDIT_START = new Date(2026, 11, 15).getTime();
-
-/**
- * Whether the expense was logged on or after the crediting start. New entries
- * carry a createdAt stamp, so a backdated entry logged today still credits;
- * legacy entries fall back to their fuelling date.
- */
-export function isFleetCreditEntry(expense: Pick<FleetExpense, 'date' | 'createdAt'>): boolean {
-  const loggedAt = Number(expense.createdAt) || 0;
-  if (loggedAt > 0) return loggedAt >= FLEET_CREDIT_START;
-  return (expense.date || 0) >= FLEET_CREDIT_START;
-}
-
-/** Whether an expense should appear as a credit memo on the customer's ledger. */
 export function fleetExpenseCreditsCustomer(
-  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes' | 'date' | 'createdAt'>,
+  expense: Pick<FleetExpense, 'category' | 'carRegistration' | 'notes' | 'date'>,
   customer?: Pick<Customer, 'name'> | null
 ): boolean {
-  if (!isFleetCreditEntry(expense)) return false;
   if (isFleetFuelExpense(expense)) return true;
   if (!customer) return false;
   const category = fleetCategory(expense);
@@ -131,11 +116,23 @@ export function fleetMemoLabel(category?: FleetExpenseCategory): string {
 }
 
 /** The memo description requested for fleet rows, e.g. "KDY 340A - fuelling". */
-export function fleetMemoDescription(expense: Pick<FleetExpense, 'carRegistration' | 'category' | 'notes'>): string {
+export function fleetMemoDescription(
+  expense: Pick<FleetExpense, 'carRegistration' | 'category' | 'notes' | 'litres' | 'rate'>
+): string {
   const truck = (expense.carRegistration || '').trim() || 'Truck';
   const hasCustomOther = (expense.category || 'fuel') === 'other' && (expense.notes || '').trim();
   const reason = hasCustomOther ? (expense.notes || '').trim() : fleetMemoLabel(expense.category);
-  return `${truck} - ${reason}`;
+  const litres = Number(expense.litres);
+  const rate = Number(expense.rate);
+  const volume =
+    Number.isFinite(litres) && litres > 0
+      ? ` · ${litres.toLocaleString('en-US', { maximumFractionDigits: 2 })} L${
+          Number.isFinite(rate) && rate > 0
+            ? ` @ KES ${rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/L`
+            : ''
+        }`
+      : '';
+  return `${truck} - ${reason}${volume}`;
 }
 
 /**
@@ -239,7 +236,7 @@ async function loadLedgerContext(): Promise<FleetLedgerContext> {
 async function postCreditMemo(
   expenseId: string,
   target: FleetLedgerTarget,
-  data: Pick<FleetExpense, 'date' | 'amount' | 'carRegistration' | 'category' | 'notes'>,
+  data: Pick<FleetExpense, 'date' | 'amount' | 'carRegistration' | 'category' | 'notes' | 'litres' | 'rate'>,
   userEmail: string
 ): Promise<string | undefined> {
   const created = await createAdjustment(
@@ -270,9 +267,6 @@ export async function createFleetExpenseWithLedger(
 
   const payload: Omit<FleetExpense, 'id'> = {
     ...data,
-    // Stamp the entry time: fleet crediting applies to fuelling logged from
-    // 15 Dec 2026 onward, even if the fuelling itself is backdated.
-    createdAt: data.createdAt ?? Date.now(),
     category: fleetCategory(data),
     customerId: target?.customer.id,
     customerStationId: target?.station?.id,
@@ -510,8 +504,8 @@ export async function backfillFleetCreditMemos(
   };
 
   // Hand-entered "KDY 340A - fuelling" memos are fleet credits too. They are
-  // removed along with the automatic ones so the closing balance sheds every
-  // fleet credit, not only the ones this build posted.
+  // removed so the memos rebuilt below are the single source of truth for
+  // fuelling, with product, litres, rate and amount attached.
   const referencedAdjustments = new Set(
     allFleetExpenses.map(expense => expense.adjustmentId).filter((id): id is string => !!id)
   );
@@ -529,9 +523,9 @@ export async function backfillFleetCreditMemos(
     return /fuel|fuelling|fueling|diesel|ago/i.test(description);
   };
 
-  // Fleet credit memos with no fleet expense behind them are stale, whatever
-  // their date. Linked memos are handled by the expense loop below, which keeps
-  // only entries logged from FLEET_CREDIT_START onward.
+  // Fleet credit memos with no fleet expense behind them are stale. Linked
+  // memos are handled by the expense loop below, which rebuilds one memo for
+  // every creditable fuelling entry.
   const scopedExpenseIds = new Set(
     fleetExpenses.map(expense => expense.id).filter((id): id is string => !!id)
   );
@@ -609,11 +603,10 @@ export async function backfillFleetCreditMemos(
       continue;
     }
 
-    // Repairs, salaries, loans/insurance of other trucks, fuelling logged before
-    // fleet crediting started and anything else that is not creditable stay
-    // internal: no customer credit, and remove any credit that an earlier sync
-    // posted for them. The exception is KDY 340A's loan and insurance, which
-    // Bendera pays on Loruk's behalf.
+    // Repairs, salaries, loans/insurance of other trucks and anything else that
+    // is not creditable stay internal: no customer credit, and remove any
+    // credit that an earlier sync posted for them. The exception is KDY 340A's
+    // loan and insurance, which Bendera pays on Loruk's behalf.
     if (!fleetExpenseCreditsCustomer(expense, target.customer)) {
       result.skippedInternal += 1;
       if (linkedAdjustmentId) {

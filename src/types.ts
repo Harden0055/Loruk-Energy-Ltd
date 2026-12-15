@@ -260,8 +260,6 @@ export interface FleetExpense {
   /** Whether this expense was posted to the customer ledger or kept in the fleet report only. */
   ledgerMode?: 'ledger' | 'deliveries';
   driverName?: string;
-  /** When the entry was logged; fleet crediting only applies from 15 Dec 2026. */
-  createdAt?: number;
 }
 
 export interface UserProfile {
