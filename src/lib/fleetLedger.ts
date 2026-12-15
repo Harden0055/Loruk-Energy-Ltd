@@ -82,6 +82,24 @@ const STATION_PAID_LOAN_INSURANCE: Record<string, string> = {
 };
 
 /**
+ * Fuelling logged from this point onward is auto-credited to the customer with
+ * full truck / litres / rate detail. Everything logged earlier is history: its
+ * credit memos are restored once and then frozen, so later syncs never rewrite
+ * or delete them.
+ */
+export const FLEET_AUTO_CREDIT_START = new Date(2026, 11, 15).getTime();
+
+/**
+ * Whether this is a newly logged entry (auto-credit applies) rather than
+ * history. Legacy records were saved before the createdAt stamp existed, so a
+ * missing stamp means history.
+ */
+export function isNewFleetEntry(expense: Pick<FleetExpense, 'createdAt'>): boolean {
+  const loggedAt = Number(expense.createdAt) || 0;
+  return loggedAt >= FLEET_AUTO_CREDIT_START;
+}
+
+/**
  * Every fleet fuelling entry is credited to the customer that owns the station.
  * The whole fuelling history counts, so the closing balance always reflects the
  * litres recorded on the Fleet Fuelling page.
@@ -115,13 +133,21 @@ export function fleetMemoLabel(category?: FleetExpenseCategory): string {
   return found?.memoLabel || 'fuelling';
 }
 
-/** The memo description requested for fleet rows, e.g. "KDY 340A - fuelling". */
+/**
+ * The memo description requested for fleet rows, e.g. "KDY 340A - fuelling".
+ *
+ * Historical memos keep the plain wording so the ledger reads exactly as it did
+ * before auto-crediting. New entries append the litres and rate so the operator
+ * can see what the truck consumed.
+ */
 export function fleetMemoDescription(
-  expense: Pick<FleetExpense, 'carRegistration' | 'category' | 'notes' | 'litres' | 'rate'>
+  expense: Pick<FleetExpense, 'carRegistration' | 'category' | 'notes' | 'litres' | 'rate'>,
+  historical = false
 ): string {
   const truck = (expense.carRegistration || '').trim() || 'Truck';
   const hasCustomOther = (expense.category || 'fuel') === 'other' && (expense.notes || '').trim();
   const reason = hasCustomOther ? (expense.notes || '').trim() : fleetMemoLabel(expense.category);
+  if (historical) return `${truck} - ${reason}`;
   const litres = Number(expense.litres);
   const rate = Number(expense.rate);
   const volume =
@@ -237,7 +263,8 @@ async function postCreditMemo(
   expenseId: string,
   target: FleetLedgerTarget,
   data: Pick<FleetExpense, 'date' | 'amount' | 'carRegistration' | 'category' | 'notes' | 'litres' | 'rate'>,
-  userEmail: string
+  userEmail: string,
+  historical = false
 ): Promise<string | undefined> {
   const created = await createAdjustment(
     {
@@ -245,10 +272,11 @@ async function postCreditMemo(
       date: data.date,
       type: 'credit',
       amount: data.amount,
-      description: fleetMemoDescription(data),
+      description: fleetMemoDescription(data, historical),
       createdBy: userEmail,
       sourceType: 'fleet',
-      sourceId: expenseId
+      sourceId: expenseId,
+      historical: historical || undefined
     },
     userEmail
   );
@@ -267,6 +295,9 @@ export async function createFleetExpenseWithLedger(
 
   const payload: Omit<FleetExpense, 'id'> = {
     ...data,
+    // Stamp the entry time. Fuelling logged from now on is auto-credited with
+    // full detail; the stamp is what separates it from frozen history.
+    createdAt: data.createdAt ?? Date.now(),
     category: fleetCategory(data),
     customerId: target?.customer.id,
     customerStationId: target?.station?.id,
@@ -310,9 +341,14 @@ export async function updateFleetExpenseWithLedger(
 
   const creditable =
     !!target && mode === 'ledger' && fleetExpenseCreditsCustomer(merged, target.customer);
+  // A legacy entry's credit memo is frozen history: editing the fuelling record
+  // must not rewrite or remove the memo the ledger was built from.
+  const historical = !isNewFleetEntry(existing);
 
   if (existing.adjustmentId) {
-    if (!creditable || !target) {
+    if (historical) {
+      // Leave the restored memo untouched.
+    } else if (!creditable || !target) {
       try {
         await deleteAdjustment(existing.adjustmentId);
       } catch (error) {
@@ -340,7 +376,7 @@ export async function updateFleetExpenseWithLedger(
     }
   } else if (creditable && target) {
     try {
-      const adjustmentId = await postCreditMemo(id, target, merged, userEmail);
+      const adjustmentId = await postCreditMemo(id, target, merged, userEmail, historical);
       if (adjustmentId) nextData.adjustmentId = adjustmentId;
     } catch (error) {
       console.warn('Could not post fleet credit memo', error);
@@ -416,6 +452,11 @@ export interface FleetBackfillResult {
   removed: number;
   /** Internal expenses checked but not credited (company costs). */
   skippedInternal: number;
+  /**
+   * Legacy fuelling that was never credited before. It stays report-only so
+   * ticking a customer's fleet box cannot retroactively move their balance.
+   */
+  skippedLegacy: number;
 }
 
 function sameCalendarDay(a?: number, b?: number): boolean {
@@ -454,10 +495,13 @@ function findMatchingManualMemo(
 }
 
 /**
- * Convert every saved fleet expense that is not yet linked to a credit memo
- * into a customer credit memo, using the truck registration and expense
- * category as the description. Existing linked memos are left untouched, and
- * matching manual memos are adopted so the same spend is never credited twice.
+ * Ensure every creditable fleet expense has exactly one credit memo.
+ *
+ * This pass is deliberately non-destructive: it never deletes or rewrites an
+ * existing adjustment. History is restored once (plain "KDY 340A - fuelling"
+ * wording) and then frozen, so later syncs cannot move a closing balance that
+ * has already been agreed. Only fuelling logged from the auto-credit cutover
+ * onward is posted with truck / litres / rate detail.
  */
 export async function backfillFleetCreditMemos(
   userEmail: string,
@@ -500,65 +544,13 @@ export async function backfillFleetCreditMemos(
     unresolved: 0,
     failed: 0,
     removed: 0,
-    skippedInternal: 0
+    skippedInternal: 0,
+    skippedLegacy: 0
   };
 
-  // Hand-entered "KDY 340A - fuelling" memos are fleet credits too. They are
-  // removed so the memos rebuilt below are the single source of truth for
-  // fuelling, with product, litres, rate and amount attached.
-  const referencedAdjustments = new Set(
-    allFleetExpenses.map(expense => expense.adjustmentId).filter((id): id is string => !!id)
-  );
-  const removedMemoIds = new Set<string>();
-  const manualTruckMemo = (adjustment: Adjustment) => {
-    if (!adjustment.id || adjustment.type !== 'credit') return false;
-    if (referencedAdjustments.has(adjustment.id)) return false;
-    // A memo that still points at a live fleet expense is handled by the
-    // expense loop below.
-    const linkedToExpense =
-      !!adjustment.sourceId && allFleetExpenses.some(expense => expense.id === adjustment.sourceId);
-    if (linkedToExpense) return false;
-    const description = adjustment.description || '';
-    if (!/\b[A-Z]{3}\s?\d{3}[A-Z]?\b/i.test(description)) return false;
-    return /fuel|fuelling|fueling|diesel|ago/i.test(description);
-  };
-
-  // Fleet credit memos with no fleet expense behind them are stale. Linked
-  // memos are handled by the expense loop below, which rebuilds one memo for
-  // every creditable fuelling entry.
-  const scopedExpenseIds = new Set(
-    fleetExpenses.map(expense => expense.id).filter((id): id is string => !!id)
-  );
-  for (const memo of adjustments) {
-    if (!memo.id || memo.sourceType !== 'fleet') continue;
-    if (scope?.customerId && memo.customerId !== scope.customerId) continue;
-    if (referencedAdjustments.has(memo.id)) continue;
-    if (memo.sourceId && scopedExpenseIds.has(memo.sourceId)) continue;
-    try {
-      await deleteAdjustment(memo.id);
-      removedMemoIds.add(memo.id);
-      result.removed += 1;
-    } catch (error) {
-      console.warn('Could not remove stale fleet credit memo', memo.id, error);
-    }
-  }
-
-  for (const memo of adjustments.filter(manualTruckMemo)) {
-    if (!memo.id || removedMemoIds.has(memo.id)) continue;
-    if (scope?.customerId && memo.customerId !== scope.customerId) continue;
-    // A customer-scoped sync checks every month for that customer, so truck
-    // memos outside the visible period are removed too.
-    if (!scope?.customerId && !inScope(memo.date)) continue;
-    try {
-      await deleteAdjustment(memo.id);
-      removedMemoIds.add(memo.id);
-      result.removed += 1;
-    } catch (error) {
-      console.warn('Could not remove manual fleet credit memo', memo.id, error);
-    }
-  }
-
-  const liveAdjustments = adjustments.filter(a => !a.id || !removedMemoIds.has(a.id));
+  // Existing adjustments are never removed: they are the historic ledger. A
+  // memo that already covers an expense is left exactly as it was.
+  const liveAdjustments = adjustments;
 
   for (const expense of fleetExpenses) {
     if (!expense.id) continue;
@@ -582,20 +574,14 @@ export async function backfillFleetCreditMemos(
 
     if (mode === 'deliveries') {
       result.skippedDeliveries += 1;
-      // Merged mode keeps fleet fuelling out of the ledger. Remove any memo
-      // left over from when this customer settled fuelling in debits & credits.
-      if (linkedAdjustmentId) {
+      // Merged mode keeps fleet fuelling out of the ledger. History is frozen,
+      // so no memo is deleted here; only the mode flags are refreshed.
+      if (
+        expense.customerId !== target.customer.id ||
+        expense.ledgerMode !== 'deliveries'
+      ) {
         try {
-          await deleteAdjustment(linkedAdjustmentId);
-          removedMemoIds.add(linkedAdjustmentId);
-          result.removed += 1;
-        } catch (error) {
-          console.warn('Could not remove fleet memo for merged customer', linkedAdjustmentId, error);
-        }
-      }
-      if (expense.adjustmentId || expense.customerId !== target.customer.id || expense.ledgerMode !== 'deliveries') {
-        try {
-          await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: '' });
+          await updateFleetExpense(expense.id, basePatch);
         } catch (error) {
           console.warn('Could not update fleet expense ledger mode', expense.id, error);
         }
@@ -604,25 +590,15 @@ export async function backfillFleetCreditMemos(
     }
 
     // Repairs, salaries, loans/insurance of other trucks and anything else that
-    // is not creditable stay internal: no customer credit, and remove any
-    // credit that an earlier sync posted for them. The exception is KDY 340A's
-    // loan and insurance, which Bendera pays on Loruk's behalf.
+    // is not creditable stay internal: no customer credit. An existing memo is
+    // never deleted, so restoring history cannot change an agreed balance.
     if (!fleetExpenseCreditsCustomer(expense, target.customer)) {
       result.skippedInternal += 1;
-      if (linkedAdjustmentId) {
+      if (expense.customerId !== target.customer.id) {
         try {
-          await deleteAdjustment(linkedAdjustmentId);
-          removedMemoIds.add(linkedAdjustmentId);
-          result.removed += 1;
+          await updateFleetExpense(expense.id, basePatch);
         } catch (error) {
-          console.warn('Could not remove internal fleet credit memo', linkedAdjustmentId, error);
-        }
-      }
-      if (expense.adjustmentId) {
-        try {
-          await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: '' });
-        } catch (error) {
-          console.warn('Could not clear internal fleet memo link', expense.id, error);
+          console.warn('Could not update fleet expense customer', expense.id, error);
         }
       }
       continue;
@@ -648,13 +624,11 @@ export async function backfillFleetCreditMemos(
     );
     if (manualMatch?.id) {
       try {
+        // Link only: the original memo keeps its date, amount and wording, so
+        // the historic ledger is preserved rather than regenerated.
         await updateAdjustment(
           manualMatch.id,
-          {
-            sourceType: 'fleet',
-            sourceId: expense.id,
-            description: shortenManualMemo(manualMatch.description, 'credit')
-          },
+          { sourceType: 'fleet', sourceId: expense.id },
           userEmail
         );
         usedManualMemoIds.add(manualMatch.id);
@@ -668,7 +642,30 @@ export async function backfillFleetCreditMemos(
     }
 
     try {
-      const adjustmentId = await postCreditMemo(expense.id, target, expense, userEmail);
+      // Legacy entries get the plain historic wording; only entries logged from
+      // the cutover onward carry litres and rate. A legacy entry that was never
+      // credited before stays out of the ledger, so ticking the fleet box only
+      // affects fuelling entered from now on.
+      const historical = !isNewFleetEntry(expense);
+      const previouslyCredited = expense.ledgerMode === 'ledger' || !!expense.adjustmentId;
+      if (historical && !previouslyCredited) {
+        result.skippedLegacy += 1;
+        continue;
+      }
+      // History is restored for fuelling only. Non-fuel credits (KDY 340A's
+      // loan and insurance) were never deleted by the fleet sync, so recreating
+      // them here would credit the same amount twice.
+      if (historical && !isFleetFuelExpense(expense)) {
+        result.skippedInternal += 1;
+        continue;
+      }
+      const adjustmentId = await postCreditMemo(
+        expense.id,
+        target,
+        expense,
+        userEmail,
+        historical
+      );
       await updateFleetExpense(expense.id, {
         ...basePatch,
         adjustmentId: adjustmentId || ''

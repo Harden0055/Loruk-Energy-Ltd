@@ -352,14 +352,14 @@ export default function StationDashboard({
     return customers.find(c => c.id === station?.customerId);
   }, [customers, station, isCombined, combinedCustomerId]);
 
-  // Reconcile fleet credits once per session so the balance shown here matches
-  // the customer statement: one credit memo is rebuilt per fuelling entry.
+  // Ensure newly logged fleet fuelling has a credit memo. Historic memos are
+  // frozen, so this never moves an agreed balance.
   const { user } = useAuth();
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
-    const key = `v4|${customer.id}`;
+    const key = `v5|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);

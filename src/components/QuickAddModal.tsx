@@ -3,7 +3,7 @@ import { X, Truck, Building2, UserPlus, Check, Plus, MapPin, Box } from 'lucide-
 import { createTruck, createCustomer, createCustomerStation, useCustomerStations } from '../lib/db';
 import { addStation, addProduct, addAdjustmentReason } from '../lib/operationsDb';
 import { PRODUCT_CATEGORIES } from '../lib/productCatalog';
-import { stationKey } from '../lib/stationSeed';
+import { stationIdentity } from '../lib/stationSeed';
 
 interface QuickAddTruckModalProps {
   isOpen: boolean;
@@ -462,11 +462,11 @@ export function QuickAddCustomerStationModal({ isOpen, customerId, customerName,
       return;
     }
 
-    // Merge instead of duplicating: "Off Court", "Off-Court" and "off court"
-    // are the same station, and a second record would split its deliveries.
-    const key = stationKey(cleanName);
+    // Merge instead of duplicating: "Off Court", "Off-Court" and "Off Court -
+    // Bgm" are the same station, and a second record would split its deliveries.
+    const key = stationIdentity(cleanName);
     const existing = allCustomerStations.find(
-      s => s.customerId === customerId && stationKey(s.name) === key
+      s => s.customerId === customerId && stationIdentity(s.name) === key
     );
     if (existing) {
       onCreated(existing.name);

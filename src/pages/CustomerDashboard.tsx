@@ -23,7 +23,7 @@ import {
   addAdjustmentReason
 } from '../lib/operationsDb';
 import { Customer, CustomerStation, Delivery, Payment, Adjustment, FleetExpense } from '../types';
-import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos, isFleetFuelExpense } from '../lib/fleetLedger';
+import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos, isFleetFuelExpense, isNewFleetEntry } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
 import { PRODUCT_NAMES, formatProductLabel, isLitreMeasuredProduct } from '../lib/productCatalog';
 import { useFuelProducts } from '../lib/fuelDb';
@@ -792,6 +792,14 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
         const linked =
           fleetExpenseByAdjustment.get(memo.id) ||
           (memo.sourceId ? fleetExpenseByAdjustment.get(`src:${memo.sourceId}`) : undefined);
+        // Historic memos stay plain credit memos: they must not be enriched
+        // with product/litres/rate fetched from fleet fuelling, so the ledger
+        // reads exactly as it did before auto-crediting. Only entries logged
+        // from the auto-credit cutover onward show the truck's consumption.
+        const historical = memo.historical === true || !linked || !isNewFleetEntry(linked);
+        if (historical) {
+          return { product: '—', quantity: null, rate: null };
+        }
         return resolve(memo.description || '', Number(memo.amount) || 0, memo.date, linked);
       },
       /** Resolve product / litres / rate for a raw fleet expense row. */
@@ -1278,18 +1286,17 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     return margin - fleetFuelCost(null, null);
   }, [customer, customerDeliveries, customerStations, fleetsMergeWithDeliveries, customerFleetExpenses]);
 
-  // Keep the statement in step with fleet fuelling. For ledger-mode customers
-  // this reconciles the customer's whole fuelling history: stale or hand-entered
-  // truck memos are replaced by one credit memo per fleet expense, so the
-  // statement shows the truck, product, litres, rate and amount and the closing
-  // balance always reflects the fuelling log.
+  // Keep the statement in step with fleet fuelling without ever rewriting the
+  // historic ledger. Existing credit memos are left untouched; only fuelling
+  // logged from the auto-credit cutover onward is posted automatically, with
+  // the truck, product, litres, rate and amount.
   const fleetSyncKeys = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!customer || fleetLoading || !user) return;
     if (customerFleetMode(customer) !== 'ledger') return;
     // Versioned key: bump when the crediting rules change so a browser that
     // already ran an older sync once still reconciles.
-    const key = `v4|${customer.id}`;
+    const key = `v5|${customer.id}`;
     const storageKey = `fleet_memo_sync_${key}`;
     if (fleetSyncKeys.current.has(key) || sessionStorage.getItem(storageKey)) return;
     fleetSyncKeys.current.add(key);
@@ -1300,9 +1307,9 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
       .then(result => {
         if (cancelled) return;
         sessionStorage.setItem(storageKey, '1');
-        if (result.removed || result.posted || result.adopted) {
+        if (result.posted || result.adopted) {
           setFleetSyncNotice(
-            `Fleet fuelling synced: ${result.removed} memo${result.removed === 1 ? '' : 's'} removed, ${result.posted} credit memo${result.posted === 1 ? '' : 's'} posted.`
+            `Fleet fuelling synced: ${result.posted} new credit memo${result.posted === 1 ? '' : 's'} posted. Existing memos were left unchanged.`
           );
         }
       })

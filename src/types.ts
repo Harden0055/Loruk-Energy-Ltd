@@ -183,6 +183,12 @@ export interface Adjustment {
   sourceType?: 'fleet' | 'manual';
   /** Fleet expense id that generated this memo (when sourceType is 'fleet'). */
   sourceId?: string;
+  /**
+   * True for a credit memo that restores pre-existing fleet history. Historical
+   * memos are frozen: they are never rebuilt from fleet fuelling, never deleted
+   * and never enriched with litres/rate on the statement.
+   */
+  historical?: boolean;
 }
 
 export interface PumpReading {
@@ -260,6 +266,12 @@ export interface FleetExpense {
   /** Whether this expense was posted to the customer ledger or kept in the fleet report only. */
   ledgerMode?: 'ledger' | 'deliveries';
   driverName?: string;
+  /**
+   * When the entry was logged. Fuelling logged from the auto-credit cutover
+   * onward is credited with full truck/litres/rate detail. Legacy entries have
+   * no stamp and their credit memos are treated as frozen history.
+   */
+  createdAt?: number;
 }
 
 export interface UserProfile {

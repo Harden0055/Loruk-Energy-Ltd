@@ -65,7 +65,7 @@ export default function StationSeeder() {
     // Wait for seeding to finish so the repair sees the canonical stations.
     if (getMissingStations(customers, stations).length > 0) return;
 
-    if (sessionStorage.getItem('offcourt_repair_v1')) {
+    if (sessionStorage.getItem('offcourt_repair_v2')) {
       repairedRef.current = true;
       return;
     }
@@ -73,10 +73,10 @@ export default function StationSeeder() {
     repairedRef.current = true;
     repairOffCourtStations({ customers, stations, deliveries, invoices })
       .then(result => {
-        sessionStorage.setItem('offcourt_repair_v1', '1');
+        sessionStorage.setItem('offcourt_repair_v2', '1');
         if (result.changed) {
           console.info(
-            `[OffCourtRepair] Moved ${result.movedDeliveries} delivery record(s) back to their station and removed ${result.removedStations} duplicate Off Court station(s).`
+            `[OffCourtRepair] Moved ${result.movedDeliveries} delivery record(s) back to their station and removed ${result.removedStations} duplicate station(s).`
           );
         }
       })

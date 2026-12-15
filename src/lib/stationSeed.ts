@@ -102,9 +102,28 @@ export function stationNameMatches(storedName: string | undefined | null, target
   return a === b || a.includes(b) || b.includes(a);
 }
 
-/** True when a station label means the customer's off-court (unlisted) point. */
+/**
+ * True when a station label means the customer's off-court (unlisted) point.
+ *
+ * Records in the wild are labelled "Off Court", "Off-Court", "off court",
+ * "Off Court - Bgm" and "OffCourt", so this matches any label whose normalised
+ * form starts with "off court". Matching only the exact key left the suffixed
+ * variants behind, which is what split deliveries across several Off Court
+ * records.
+ */
 export function isOffCourtStation(name: string | undefined | null): boolean {
-  return stationKey(name) === 'off court';
+  const normalised = normalizeName(name);
+  if (!normalised) return false;
+  return /^off\s*court\b/.test(normalised);
+}
+
+/**
+ * Identity used to decide whether two station records are the same physical
+ * station. Off Court variants all collapse to one key; everything else uses the
+ * alias-aware station key.
+ */
+export function stationIdentity(name: string | undefined | null): string {
+  return isOffCourtStation(name) ? 'off court' : stationKey(name);
 }
 
 /**
@@ -154,7 +173,7 @@ export function getMissingStations(
   const existingByCustomer = new Map<string, Set<string>>();
   for (const s of existingStations) {
     const set = existingByCustomer.get(s.customerId) || new Set<string>();
-    set.add(stationKey(s.name));
+    set.add(stationIdentity(s.name));
     existingByCustomer.set(s.customerId, set);
   }
 
@@ -164,9 +183,10 @@ export function getMissingStations(
       if (!customerMatchesSeed(customer.name, entry.customer)) continue;
       const set = existingByCustomer.get(customer.id) || new Set<string>();
       for (const stationName of entry.stations) {
-        // Compare by station key so "Gel - Bungoma" and "Gel-Bungoma" (or
-        // "Off Court"/"Off-Court") never become two records for the same point.
-        const key = stationKey(stationName);
+        // Compare by station identity so "Gel - Bungoma" and "Gel-Bungoma"
+        // (or "Off Court"/"Off Court - Bgm") never become two records for the
+        // same point.
+        const key = stationIdentity(stationName);
         if (set.has(key)) continue;
         set.add(key);
         missing.push({ customerId: customer.id, customerName: customer.name, stationName });

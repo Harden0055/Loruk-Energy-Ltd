@@ -1307,7 +1307,7 @@ function AddCustomerModal({ onClose, customers }: ModalProps) {
               <span>
                 <span className="block text-sm font-semibold text-sky-200">Settle fleet fuelling in this customer's debits &amp; credits</span>
                 <span className="block text-[11px] text-gray-500 mt-0.5">
-                  Checked: logging truck fuelling at this customer's station automatically posts a credit memo to their statement. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
+                  Checked: truck fuelling entered from now on at this customer's station automatically posts a credit memo to their statement. Historic fuelling is left untouched. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
                 </span>
               </span>
             </label>
@@ -1653,7 +1653,7 @@ function EditCustomerModal({ customer, customers, onClose }: EditProps) {
               <span>
                 <span className="block text-sm font-semibold text-sky-200">Settle fleet fuelling in this customer's debits &amp; credits</span>
                 <span className="block text-[11px] text-gray-500 mt-0.5">
-                  Checked: logging truck fuelling at this customer's station automatically posts a credit memo to their statement. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
+                  Checked: truck fuelling entered from now on at this customer's station automatically posts a credit memo to their statement. Historic fuelling is left untouched. Uncheck for Gel - Kapenguria and Gel - Bungoma, where fleet fuelling is merged with deliveries and subtracted from delivery profit instead.
                 </span>
               </span>
             </label>
