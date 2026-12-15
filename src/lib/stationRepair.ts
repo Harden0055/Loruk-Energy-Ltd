@@ -162,6 +162,8 @@ export async function repairOffCourtStations({
     // Deliveries re-pointed in this run, so the duplicate cleanup can ignore
     // their stale references from the pre-repair snapshot.
     const updatedDeliveryIds = new Set<string>();
+    // Where each re-pointed delivery now belongs, so its invoice follows it.
+    const stationAfter = new Map<string, CustomerStation>();
 
     for (const delivery of customerDeliveries) {
       const keepOnOffCourt = keepIds.has(delivery.id);
@@ -210,31 +212,37 @@ export async function repairOffCourtStations({
         await updateDelivery(delivery.id, patch);
         updatedDeliveryIds.add(delivery.id);
         if (headerOffCourt && !keepOnOffCourt) result.movedDeliveries += 1;
-
-        const linkedInvoices = invoices.filter(inv => inv.deliveryId === delivery.id);
-        for (const invoice of linkedInvoices) {
-          if (!invoice.id) continue;
-          const invoiceStation =
-            invoice.stationId && duplicateToSurvivor.has(invoice.stationId)
-              ? duplicateToSurvivor.get(invoice.stationId)
-              : isOffCourtRef(invoice.stationId, invoice.stationName)
-                ? (keepOnOffCourt && offCourtStation ? offCourtStation : namedStation)
-                : undefined;
-          if (!invoiceStation) continue;
-          if (
-            invoice.stationId === invoiceStation.id &&
-            invoice.stationName === invoiceStation.name
-          ) {
-            continue;
-          }
-          await updateCustomerInvoice(invoice.id, {
-            stationId: invoiceStation.id,
-            stationName: invoiceStation.name
-          });
-          result.movedInvoices += 1;
-        }
+        const finalStation =
+          nextHeader ||
+          (delivery.stationId ? canonicalFor(delivery.stationId) : undefined);
+        if (finalStation?.id) stationAfter.set(delivery.id, finalStation);
       } catch (error) {
         console.warn('Could not move delivery to its correct station', delivery.id, error);
+      }
+    }
+
+    // Invoices follow their delivery, and an invoice still pointing at a
+    // duplicate record moves to its survivor, so nothing is left referencing a
+    // station that is about to be deleted.
+    const customerInvoices = invoices.filter(inv => inv.customerId === customer.id);
+    for (const invoice of customerInvoices) {
+      if (!invoice.id) continue;
+      let next: CustomerStation | undefined;
+      if (invoice.deliveryId && stationAfter.has(invoice.deliveryId)) {
+        next = stationAfter.get(invoice.deliveryId);
+      } else if (invoice.stationId && duplicateToSurvivor.has(invoice.stationId)) {
+        next = duplicateToSurvivor.get(invoice.stationId);
+      }
+      if (!next) continue;
+      if (invoice.stationId === next.id && invoice.stationName === next.name) continue;
+      try {
+        await updateCustomerInvoice(invoice.id, {
+          stationId: next.id,
+          stationName: next.name
+        });
+        result.movedInvoices += 1;
+      } catch (error) {
+        console.warn('Could not move invoice to its correct station', invoice.id, error);
       }
     }
 
