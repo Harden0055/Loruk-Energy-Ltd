@@ -36,6 +36,15 @@ export const STANDARD_PRODUCTS: StandardProduct[] = [
 export const PRODUCT_NAMES = STANDARD_PRODUCTS.map(product => product.name);
 
 /**
+ * White oils are measured in litres. LPG, lubricants and uniforms are billed by
+ * unit or piece, so their delivery forms hide the litres and KES/L fields.
+ */
+export function isLitreMeasuredProduct(product?: string): boolean {
+  const value = (product || '').toLowerCase();
+  return !['lpg', 'lubricant', 'uniform'].some(term => value.includes(term));
+}
+
+/**
  * Readable product label for reports and dropdowns. Never changes the stored
  * value: "Diesel" displays as AGO, "Super (Premium)" as PMS, and a delivery
  * containing both white oils as PMS & AGO.

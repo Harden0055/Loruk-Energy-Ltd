@@ -25,7 +25,7 @@ import {
 import { Customer, Delivery, Payment, Adjustment, FleetExpense } from '../types';
 import { shortenManualMemo, fleetMemoDescription, customerFleetMode, backfillFleetCreditMemos, isFleetFuelExpense } from '../lib/fleetLedger';
 import { formatCurrency, parseDateToTimestamp, formatDateToInput, parseCleanNumber, formatReportDate, buildPaymentReferences } from '../lib/utils';
-import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
+import { PRODUCT_NAMES, formatProductLabel, isLitreMeasuredProduct } from '../lib/productCatalog';
 import { useFuelProducts } from '../lib/fuelDb';
 import { useAuth } from '../lib/auth';
 import { format } from 'date-fns';
@@ -893,7 +893,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
 
         const baseDesc = d.stationEntries && d.stationEntries.length > 1
           ? `Delivered ${d.litres.toLocaleString()}L across ${d.stationEntries.length} stations: ` + d.stationEntries.map((se, idx) => `${entryStations[idx]?.name || 'Station'} ${se.litres.toLocaleString()}L`).join(', ')
-          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000} K L (PMS & AGO)` : ['lpg', 'lubricant'].some(str => (d.productType || '').toLowerCase().includes(str)) ? `Delivered ${formatProductLabel(d.productType)}` : `Delivered ${d.litres.toLocaleString()}L of ${formatProductLabel(d.productType)}`;
+          : d.productType === 'Super/Diesel Split' ? `Delivered ${(d.superLitres || 0)/1000}/${(d.dieselLitres || 0)/1000} K L (PMS & AGO)` : !isLitreMeasuredProduct(d.productType) ? `Delivered ${formatProductLabel(d.productType)}` : `Delivered ${d.litres.toLocaleString()}L of ${formatProductLabel(d.productType)}`;
         const deliveryMargin = (d.litres || 0) * marginForDelivery(d);
 
         let stationName = entryStations.map(s => s.name).join(', ');
@@ -1149,7 +1149,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
     for (const d of customerDeliveries) {
       if (!d.date || !(d.litres > 0) && !(d.superLitres || d.dieselLitres)) continue;
       const pt = String(d.productType || '');
-      const isNonLiquid = pt.toLowerCase().includes('lpg') || pt.toLowerCase().includes('lubricant');
+      const isNonLiquid = !isLitreMeasuredProduct(pt);
       if (isNonLiquid) continue;
       const dt = new Date(d.date);
       const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -2073,7 +2073,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
   // Submit handers for quick operations
   // Build one station entry from the current form values (shared by next/prev/save).
   const buildDeliveryEntryFromForm = () => {
-    const isNonLiquid = deliveryProduct.toLowerCase().includes('lpg') || deliveryProduct.toLowerCase().includes('lubricant');
+    const isNonLiquid = !isLitreMeasuredProduct(deliveryProduct);
     const isSplit = deliveryProduct === 'Super/Diesel Split';
     if (!isSplit && ((!isNonLiquid && !deliveryLitres) || !deliveryAmount)) return null;
     if (isSplit && (!deliveryLitres || !deliverySuperAmount || !deliveryDieselAmount)) return null;
@@ -3674,7 +3674,7 @@ export default function CustomerDashboard({ customerId, onBack, onNavigateToStat
                   </>
                 ) : (
                   <div className="space-y-4">
-                    {!['lpg', 'lubricant'].some(str => deliveryProduct.toLowerCase().includes(str)) ? (
+                    {isLitreMeasuredProduct(deliveryProduct) ? (
                       <div className="grid grid-cols-2 gap-4">
                         <div>
                           <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres / Quantity *</label>

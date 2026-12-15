@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
 import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
-import { PRODUCT_NAMES, formatProductLabel } from '../lib/productCatalog';
+import { PRODUCT_NAMES, formatProductLabel, isLitreMeasuredProduct } from '../lib/productCatalog';
 import { formatCurrency, formatLitres, parseDateToTimestamp, formatReportDate } from '../lib/utils';
 import { useAuth } from '../lib/auth';
 import { Search, Plus, Trash2, AlertTriangle, X, Edit2, CheckCircle2, Check, SlidersHorizontal, RotateCcw, Fuel, Coins, Flame, Download, MoreVertical, ChevronDown, ChevronUp } from 'lucide-react';
@@ -336,7 +336,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
 
     setInlineSaveLoading(true);
     try {
-      const isNonLiquid = editForm.productType.toLowerCase().includes('lpg') || editForm.productType.toLowerCase().includes('lubricant');
+      const isNonLiquid = !isLitreMeasuredProduct(editForm.productType);
       const isSplit = editForm.productType === 'Super/Diesel Split';
       let newLitres = isNonLiquid ? 0 : parseFloat(editForm.litres);
       let newAmt = parseFloat(editForm.totalAmount);
@@ -1355,7 +1355,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                       )}
                     </td>
                     <td className="modern-td">
-                      {isEditing && editForm && !['lpg', 'lubricant'].some(str => editForm.productType.toLowerCase().includes(str)) ? (
+                      {isEditing && editForm && isLitreMeasuredProduct(editForm.productType) ? (
                         editForm.productType === 'Super/Diesel Split' ? (
                           <input
                             type="text"
@@ -1375,7 +1375,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                       ) : (
                         d.productType === 'Super/Diesel Split'
                           ? `${(d.superLitres || 0) / 1000}/${(d.dieselLitres || 0) / 1000}`
-                          : !['lpg', 'lubricant'].some(str => d.productType.toLowerCase().includes(str)) ? formatLitres(d.litres) : '-'
+                          : isLitreMeasuredProduct(d.productType) ? formatLitres(d.litres) : '-'
                       )}
                     </td>
                     <td className="modern-td">
@@ -1742,7 +1742,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
     e.preventDefault();
     setValidationError(null);
     
-    const isNonLiquid = form.productType.toLowerCase().includes('lpg') || form.productType.toLowerCase().includes('lubricant') || form.productType.toLowerCase().includes('uniform');
+    const isNonLiquid = !isLitreMeasuredProduct(form.productType);
     const isSplit = form.productType === 'Super/Diesel Split';
     
     // Validate: diesel/super cannot have zero quantity, LPG/uniforms can be zero
@@ -2035,7 +2035,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
               </>
             ) : (
               <div className="space-y-4">
-                {!['lpg', 'lubricant'].some(str => form.productType.toLowerCase().includes(str)) ? (
+                {isLitreMeasuredProduct(form.productType) ? (
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-semibold text-blue-900 dark:text-theme-text mb-1.5">Litres / Quantity</label>
