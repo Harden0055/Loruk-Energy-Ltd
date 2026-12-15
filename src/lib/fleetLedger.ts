@@ -452,11 +452,8 @@ export interface FleetBackfillResult {
   removed: number;
   /** Internal expenses checked but not credited (company costs). */
   skippedInternal: number;
-  /**
-   * Legacy fuelling that was never credited before. It stays report-only so
-   * ticking a customer's fleet box cannot retroactively move their balance.
-   */
-  skippedLegacy: number;
+  /** Historic fuelling memos restored from the fleet fuelling log. */
+  restored: number;
 }
 
 function sameCalendarDay(a?: number, b?: number): boolean {
@@ -471,26 +468,33 @@ function sameCalendarDay(a?: number, b?: number): boolean {
 }
 
 /**
- * A manual credit memo already represents this fleet expense when it belongs
- * to the same customer, has the same amount and date, and names the truck.
- * Those memos are adopted instead of creating a duplicate credit.
+ * An existing credit memo already represents this fleet expense when it
+ * belongs to the same customer, has the same amount and date, and either names
+ * the truck or was itself generated from fleet fuelling. Those memos are
+ * adopted (linked) instead of creating a second credit, so restoring history
+ * can never double-credit the same spend.
  */
-function findMatchingManualMemo(
+function findMatchingMemo(
   expense: FleetExpense,
   customerId: string,
   adjustments: Adjustment[],
-  usedIds: Set<string>
+  usedIds: Set<string>,
+  liveExpenseIds: Set<string>
 ): Adjustment | undefined {
   const truck = (expense.carRegistration || '').replace(/\s+/g, '').toLowerCase();
-  if (!truck) return undefined;
   return adjustments.find(a => {
     if (!a.id || usedIds.has(a.id)) return false;
-    if (a.sourceType === 'fleet') return false;
     if (a.customerId !== customerId || a.type !== 'credit') return false;
+    // A memo that points at a different live fleet expense is that entry's
+    // credit, not this one's.
+    if (a.sourceId && a.sourceId !== expense.id && liveExpenseIds.has(a.sourceId)) return false;
     if (Math.abs((a.amount || 0) - expense.amount) >= 0.01) return false;
     if (!sameCalendarDay(a.date, expense.date)) return false;
+    // A fleet memo that lost its link (or was posted by an older build) is
+    // adopted even when its wording has no registration in it.
+    if (a.sourceType === 'fleet') return true;
     const description = (a.description || '').replace(/\s+/g, '').toLowerCase();
-    return description.includes(truck);
+    return !!truck && description.includes(truck);
   });
 }
 
@@ -533,7 +537,10 @@ export async function backfillFleetCreditMemos(
       .filter(a => a.sourceType === 'fleet' && a.sourceId)
       .map(a => a.sourceId as string)
   );
-  const usedManualMemoIds = new Set<string>();
+  const liveExpenseIds = new Set(
+    allFleetExpenses.map(expense => expense.id).filter((id): id is string => !!id)
+  );
+  const usedMemoIds = new Set<string>();
 
   const result: FleetBackfillResult = {
     scanned: fleetExpenses.length,
@@ -545,7 +552,7 @@ export async function backfillFleetCreditMemos(
     failed: 0,
     removed: 0,
     skippedInternal: 0,
-    skippedLegacy: 0
+    restored: 0
   };
 
   // Existing adjustments are never removed: they are the historic ledger. A
@@ -616,11 +623,12 @@ export async function backfillFleetCreditMemos(
       continue;
     }
 
-    const manualMatch = findMatchingManualMemo(
+    const manualMatch = findMatchingMemo(
       expense,
       target.customer.id,
       liveAdjustments,
-      usedManualMemoIds
+      usedMemoIds,
+      liveExpenseIds
     );
     if (manualMatch?.id) {
       try {
@@ -631,7 +639,7 @@ export async function backfillFleetCreditMemos(
           { sourceType: 'fleet', sourceId: expense.id },
           userEmail
         );
-        usedManualMemoIds.add(manualMatch.id);
+        usedMemoIds.add(manualMatch.id);
         await updateFleetExpense(expense.id, { ...basePatch, adjustmentId: manualMatch.id });
         result.adopted += 1;
       } catch (error) {
@@ -649,7 +657,7 @@ export async function backfillFleetCreditMemos(
       const historical = !isNewFleetEntry(expense);
       const previouslyCredited = expense.ledgerMode === 'ledger' || !!expense.adjustmentId;
       if (historical && !previouslyCredited) {
-        result.skippedLegacy += 1;
+        result.restored += 1;
         continue;
       }
       // History is restored for fuelling only. Non-fuel credits (KDY 340A's

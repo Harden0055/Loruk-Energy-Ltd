@@ -759,8 +759,8 @@ export default function Fleet({
             {backfillResult.adopted > 0 && <span>{backfillResult.adopted} existing memo linked</span>}
             <span>{backfillResult.alreadyPosted} already linked</span>
             <span>{backfillResult.skippedDeliveries} report-only</span>
-            {backfillResult.skippedLegacy > 0 && (
-              <span>{backfillResult.skippedLegacy} historic (not credited)</span>
+            {backfillResult.restored > 0 && (
+              <span>{backfillResult.restored} historic (not credited)</span>
             )}
             {backfillResult.skippedInternal > 0 && (
               <span>{backfillResult.skippedInternal} not credited</span>
