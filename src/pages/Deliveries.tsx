@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ExportFormatDialog } from '../components/ExportFormatDialog';
-import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations } from '../lib/db';
+import { useDeliveries, createDelivery, useCustomers, deleteDelivery, updateCustomer, updateDelivery, useCustomerStations, useTrucks } from '../lib/db';
 import { useProducts } from '../lib/operationsDb';
 import { PRODUCT_NAMES, formatProductLabel, isLitreMeasuredProduct } from '../lib/productCatalog';
 import { formatCurrency, formatLitres, parseDateToTimestamp, formatReportDate } from '../lib/utils';
@@ -233,6 +233,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
   const { deliveries, loading } = useDeliveries();
   const { customers } = useCustomers();
   const { stations: allCustomerStations } = useCustomerStations();
+  const { trucks } = useTrucks();
   const { data: products } = useProducts();
   const uniqueProducts = useMemo(() => {
     return Object.values(
@@ -285,6 +286,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
     superAmount?: string;
     dieselAmount?: string;
     date: string;
+    truckRegistration: string;
   } | null>(null);
 
   const [inlineSaveLoading, setInlineSaveLoading] = useState(false);
@@ -320,7 +322,8 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
       totalAmount: String(d.totalAmount),
       superAmount: String(d.superAmount || 0),
       dieselAmount: String(d.dieselAmount || 0),
-      date: format(d.date, 'yyyy-MM-dd')
+      date: format(d.date, 'yyyy-MM-dd'),
+      truckRegistration: d.truckRegistration || ''
     });
   };
 
@@ -456,6 +459,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
         litres: newLitres,
         totalAmount: newAmt,
         date: parseDateToTimestamp(editForm.date),
+        truckRegistration: (editForm.truckRegistration || '').trim().toUpperCase(),
         ...stationPatch,
         ...(isSplit ? {
           superLitres: superL,
@@ -1161,6 +1165,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
             <thead className="dark:bg-transparent border-b border-theme-border transition-colors">
               <tr className="modern-tr">
                 <th className="modern-th">Date</th>
+                <th className="modern-th">Truck</th>
                 <th className="modern-th">Customer</th>
                 <th className="modern-th">Station</th>
                 <th className="modern-th">Product</th>
@@ -1175,6 +1180,9 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                   <tr key={`skeleton-${index}`} className="skeleton-glow">
                     <td className="modern-td">
                       <div className="h-4 bg-gray-200/80 dark:bg-white/5 rounded w-24"></div>
+                    </td>
+                    <td className="modern-td">
+                      <div className="h-4 bg-gray-200/80 dark:bg-white/5 rounded w-16"></div>
                     </td>
                     <td className="modern-td">
                       <div className="h-4 bg-gray-200/80 dark:bg-white/5 rounded w-36"></div>
@@ -1197,7 +1205,7 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                   </tr>
                 ))
               ) : filtered.length === 0 ? (
-                <tr className="modern-tr"><td colSpan={7} className="px-4 py-8 text-center text-gray-600 dark:text-gray-300 text-base">No deliveries found.</td></tr>
+                <tr className="modern-tr"><td colSpan={8} className="px-4 py-8 text-center text-gray-600 dark:text-gray-300 text-base">No deliveries found.</td></tr>
               ) : filtered.map((d, idx) => {
                 const isEditing = editingId === d.id;
                 return (
@@ -1216,6 +1224,34 @@ export default function Deliveries({ onViewCustomer, onViewStation, initialActio
                         />
                       ) : (
                         formatReportDate(d.date)
+                      )}
+                    </td>
+                    <td className="modern-td">
+                      {isEditing && editForm ? (
+                        <select
+                          value={editForm.truckRegistration || ''}
+                          onChange={e => setEditForm({ ...editForm, truckRegistration: e.target.value })}
+                          className="w-full min-w-[110px] px-2 py-1 bg-blue-50/50 dark:bg-white/5 border border-theme-border rounded-lg text-xs font-mono font-bold text-theme-text focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                          title="Truck that made this delivery"
+                        >
+                          <option value="" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Unassigned</option>
+                          {trucks.map(t => (
+                            <option key={t.id} value={t.registration} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
+                              {t.registration}
+                            </option>
+                          ))}
+                          {editForm.truckRegistration && !trucks.some(t => t.registration === editForm.truckRegistration) && (
+                            <option value={editForm.truckRegistration} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
+                              {editForm.truckRegistration}
+                            </option>
+                          )}
+                        </select>
+                      ) : d.truckRegistration ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/25 text-[#818CF8] font-mono text-xs font-bold">
+                          {d.truckRegistration}
+                        </span>
+                      ) : (
+                        <span className="text-theme-text-muted">—</span>
                       )}
                     </td>
                     <td className="modern-td">
@@ -1488,6 +1524,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
   const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const { data: products } = useProducts();
+  const { trucks } = useTrucks();
   const uniqueProducts = useMemo(() => {
     return Object.values(
       (products || []).reduce((acc, p) => {
@@ -1526,6 +1563,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
       totalAmount: initialData?.amount || initialData?.totalAmount ? String(initialData.amount || initialData.totalAmount) : '',
       superAmount: '',
       dieselAmount: '',
+      truckRegistration: initialData?.truckRegistration || '',
       date: localStorage.getItem('delivery_last_entered_date') || format(new Date(), 'yyyy-MM-dd')
     };
   });
@@ -1823,6 +1861,7 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
         customerId: form.customerId, 
         stationId: selectedStation?.id || '',
         stationName: selectedStation?.name || '',
+        truckRegistration: (form.truckRegistration || '').trim().toUpperCase() || undefined,
         date: parseDateToTimestamp(form.date),
         productId: uniqueProducts.find(p => p.name === form.productType)?.id || '',
         productType: form.productType,
@@ -1961,6 +2000,22 @@ export function AddDeliveryModal({ onClose, customers, initialData }: { onClose:
                 )}
                 <option value="Super/Diesel Split" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">PMS &amp; AGO</option>
               </select>
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-slate-300 mb-1.5">Truck (optional)</label>
+              <select
+                value={form.truckRegistration || ''}
+                onChange={e => setForm({ ...form, truckRegistration: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-[#000000] border border-white/10 rounded-lg text-slate-200 font-mono font-semibold cursor-pointer outline-none hover:border-indigo-500 hover:text-indigo-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 shadow-sm transition-colors text-base"
+              >
+                <option value="" className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">Unassigned</option>
+                {trucks.map(t => (
+                  <option key={t.id} value={t.registration} className="bg-white dark:bg-[#09090B] dark:text-gray-100 text-gray-900">
+                    {t.registration}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">Links this delivery to the truck lifecycle timeline.</p>
             </div>
             <div>
               <label className="block text-sm font-semibold text-slate-300 mb-1.5">Delivery Date</label>

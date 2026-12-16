@@ -1,9 +1,44 @@
 import React, { useMemo, useState } from 'react';
-import { useFleetExpenses, useTrucks } from '../lib/db';
-import { formatCurrency } from '../lib/utils';
+import {
+  useCustomers,
+  useDeliveries,
+  useFleetExpenses,
+  useTrucks,
+} from '../lib/db';
+import {
+  useProcDrivers,
+  useProcLoadingRecords,
+  useProcTransporters,
+  useProcTrucks,
+} from '../lib/procurementDb';
+import { formatCurrency, formatLitres } from '../lib/utils';
 import { format } from 'date-fns';
-import { Truck, TrendingUp, Route, Gauge, Fuel, MapPin, Award, CheckCircle2, Download, ShieldCheck, User, Wrench, CalendarClock } from 'lucide-react';
+import {
+  Truck,
+  MapPin,
+  Download,
+  ShieldCheck,
+  User,
+  Wrench,
+  Plus,
+  Package,
+  Building2,
+  History,
+  ArrowRight,
+  Fuel,
+  ReceiptText,
+} from 'lucide-react';
 import { FLEET_EXPENSE_CATEGORIES, fleetCategory, fleetCategoryLabel } from '../lib/fleetLedger';
+import {
+  buildTruckLifecycle,
+  findDriver,
+  findTransporter,
+  matchingProcTruckIds,
+  normalizeTruckReg,
+  resolveTruckAssignment,
+  type TruckLifecycleEvent,
+} from '../lib/truckLifecycle';
+import TruckExpenseModal from '../components/TruckExpenseModal';
 import { 
   ResponsiveContainer, 
   BarChart, 
@@ -37,10 +72,17 @@ export default function TruckDashboard({
   onBack?: () => void;
   onNavigateToStation?: (id: string, name: string) => void;
 }) {
-  const { expenses: allExpenses } = useFleetExpenses();
-  const { trucks } = useTrucks();
+  const { expenses: allExpenses, refresh: refreshExpenses } = useFleetExpenses();
+  const { trucks, refresh: refreshTrucks } = useTrucks();
+  const { loadingRecords } = useProcLoadingRecords();
+  const { trucks: procTrucks } = useProcTrucks();
+  const { transporters } = useProcTransporters();
+  const { drivers } = useProcDrivers();
+  const { deliveries } = useDeliveries();
+  const { customers } = useCustomers();
   const [selectedProduct, setSelectedProduct] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [showExpenseModal, setShowExpenseModal] = useState(false);
 
   const CAR_REGISTRATIONS = useMemo(() => {
     return trucks.length > 0 ? trucks.map(t => t.registration) : FALLBACK_REGISTRATIONS;
@@ -54,6 +96,53 @@ export default function TruckDashboard({
   const expenses = useMemo(() => {
     return truckReg ? allExpenses.filter(e => e.carRegistration === truckReg) : allExpenses;
   }, [allExpenses, truckReg]);
+
+  const assignment = useMemo(
+    () => resolveTruckAssignment(truck, procTrucks),
+    [truck, procTrucks]
+  );
+  const transporter = useMemo(
+    () => findTransporter(assignment.transporterId, transporters),
+    [assignment.transporterId, transporters]
+  );
+  const assignedDriver = useMemo(
+    () => findDriver(assignment.driverId, drivers),
+    [assignment.driverId, drivers]
+  );
+
+  const linkedLoadingRecords = useMemo(() => {
+    if (!truckReg) return [];
+    const ids = new Set(matchingProcTruckIds(truckReg, truck, procTrucks));
+    return loadingRecords.filter(record => record.truckId && ids.has(record.truckId));
+  }, [truckReg, truck, procTrucks, loadingRecords]);
+
+  const linkedDeliveries = useMemo(() => {
+    const reg = normalizeTruckReg(truckReg);
+    if (!reg) return [];
+    return deliveries.filter(d => normalizeTruckReg(d.truckRegistration) === reg);
+  }, [truckReg, deliveries]);
+
+  const lifecycleEvents = useMemo(
+    () =>
+      buildTruckLifecycle({
+        loadingRecords: linkedLoadingRecords,
+        deliveries: linkedDeliveries,
+        expenses: truckReg ? expenses : [],
+        customers,
+        procTrucks,
+      }),
+    [linkedLoadingRecords, linkedDeliveries, expenses, customers, procTrucks, truckReg]
+  );
+
+  const lifecycleCounts = useMemo(
+    () => ({
+      loading: linkedLoadingRecords.length,
+      deliveries: linkedDeliveries.length,
+      fuelling: expenses.filter(e => fleetCategory(e) === 'fuel').length,
+      otherExpenses: expenses.filter(e => fleetCategory(e) !== 'fuel').length,
+    }),
+    [linkedLoadingRecords.length, linkedDeliveries.length, expenses]
+  );
 
   const displayedExpenses = useMemo(() => {
     let result = expenses;
@@ -213,20 +302,76 @@ export default function TruckDashboard({
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${truck.status === 'active' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-gray-500/15 text-gray-400'}`}>
                   {truck.status === 'active' ? 'Active' : 'Inactive'}
                 </span>
+                {transporter && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
+                    {transporter.name} · {transporter.code}
+                  </span>
+                )}
               </h3>
               <p className="text-[11px] text-theme-text-muted mt-0.5">
-                {truck.driverName || 'No driver assigned'}
+                {transporter
+                  ? `${transporter.name}${transporter.contactPerson ? ` · Contact: ${transporter.contactPerson}` : ''}`
+                  : 'Own fleet / unassigned transporter'}
+                {' · '}
+                {assignedDriver?.name || truck.driverName || 'No driver assigned'}
               </p>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-2 text-xs">
-              <InfoPill icon={<User className="w-3.5 h-3.5" />} label="Driver" value={truck.driverName || '—'} />
-              <InfoPill icon={<MapPin className="w-3.5 h-3.5" />} label="Phone" value={truck.driverPhone || '—'} />
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-5 gap-y-2 text-xs">
+              <InfoPill icon={<Building2 className="w-3.5 h-3.5" />} label="Transporter" value={transporter?.name || 'Unassigned'} />
+              <InfoPill icon={<User className="w-3.5 h-3.5" />} label="Driver" value={assignedDriver?.name || truck.driverName || '—'} />
+              <InfoPill icon={<MapPin className="w-3.5 h-3.5" />} label="Phone" value={assignedDriver?.phone || truck.driverPhone || '—'} />
+              <InfoPill icon={<ShieldCheck className="w-3.5 h-3.5" />} label="Licence" value={assignedDriver?.licenseNumber || truck.driverLicence || '—'} />
               <InfoPill icon={<ShieldCheck className="w-3.5 h-3.5" />} label="Insurance" value={truck.insuranceExpiry ? format(truck.insuranceExpiry, 'dd MMM yyyy') : '—'} />
               <InfoPill icon={<Wrench className="w-3.5 h-3.5" />} label="Next Service" value={truck.nextServiceDate ? format(truck.nextServiceDate, 'dd MMM yyyy') : '—'} />
             </div>
           </div>
         </div>
       )}
+
+      {/* Truck lifecycle: loading -> delivery -> station fuelling / expenses */}
+      <div className="glass-panel border border-theme-border rounded-xl overflow-hidden" id="truck-lifecycle-panel">
+        <div className="p-4 border-b border-theme-border bg-white/[0.02] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-theme-text flex items-center gap-2">
+              <History className="w-4 h-4 text-emerald-400" />
+              Truck Lifecycle
+              {truckReg && <span className="font-mono text-xs text-[#818CF8]">{truckReg}</span>}
+            </h3>
+            <p className="text-[11px] text-theme-text-muted mt-0.5">
+              Loading &amp; dispatch → customer station delivery → fuelling and expenses
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold">
+            <span className="px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/25">
+              {lifecycleCounts.loading} Loading
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/25">
+              {lifecycleCounts.deliveries} Deliveries
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+              {lifecycleCounts.fuelling} Fuelling
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-slate-500/10 text-slate-300 border border-slate-500/25">
+              {lifecycleCounts.otherExpenses} Other Expenses
+            </span>
+          </div>
+        </div>
+
+        {lifecycleEvents.length === 0 ? (
+          <div className="px-4 py-8 text-center text-sm text-theme-text-muted">
+            No lifecycle events recorded for {truckReg || 'this truck'} yet.
+            <p className="text-[11px] mt-1">
+              Loading records from Procurement, deliveries assigned to this truck, and fleet fuelling/expenses will appear here.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-white/5 max-h-[460px] overflow-y-auto" id="truck-lifecycle-events">
+            {lifecycleEvents.map(event => (
+              <LifecycleRow key={event.id} event={event} />
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="glass-panel border border-transparent hover:border-emerald-400/50 bg-emerald-500/[0.03] p-4 rounded-xl lg:col-span-2">
@@ -376,6 +521,18 @@ export default function TruckDashboard({
                 Reset
               </button>
             )}
+
+            {truckReg && (
+              <button
+                type="button"
+                onClick={() => setShowExpenseModal(true)}
+                className="flex items-center gap-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 hover:border-emerald-400 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-sm"
+                title={`Add an expense for ${truckReg}`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Expense
+              </button>
+            )}
           </div>
         </div>
 
@@ -453,6 +610,129 @@ export default function TruckDashboard({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {showExpenseModal && truckReg && (
+        <TruckExpenseModal
+          truckReg={truckReg}
+          onClose={() => setShowExpenseModal(false)}
+          onSaved={() => {
+            refreshExpenses();
+            refreshTrucks();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function LifecycleRow({ event }: { event: TruckLifecycleEvent }) {
+  const tone =
+    event.type === 'loading'
+      ? {
+          icon: Package,
+          wrap: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
+          badge: 'bg-amber-500/10 text-amber-300 border-amber-500/25',
+          label: 'Loading',
+        }
+      : event.type === 'delivery'
+        ? {
+            icon: Truck,
+            wrap: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25',
+            badge: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25',
+            label: 'Delivery',
+          }
+        : event.type === 'fuelling'
+          ? {
+              icon: Fuel,
+              wrap: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25',
+              badge: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
+              label: 'Fuelling',
+            }
+          : {
+              icon: ReceiptText,
+              wrap: 'bg-slate-500/15 text-slate-300 border-slate-500/25',
+              badge: 'bg-slate-500/10 text-slate-300 border-slate-500/25',
+              label: 'Expense',
+            };
+  const Icon = tone.icon;
+  return (
+    <div className="px-4 py-3 hover:bg-white/[0.02] transition-colors">
+      <div className="flex items-start gap-3">
+        <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${tone.wrap}`}>
+          <Icon className="w-4 h-4" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold text-theme-text">{event.title}</span>
+            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${tone.badge}`}>
+              {tone.label}
+            </span>
+            {event.status && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-white/5 text-slate-300 border border-white/10">
+                {event.status}
+              </span>
+            )}
+            <span className="text-[11px] text-theme-text-muted ml-auto whitespace-nowrap">
+              {event.date ? format(event.date, 'dd MMM yyyy') : '—'}
+            </span>
+          </div>
+          <p className="text-xs text-theme-text-muted mt-0.5">{event.subtitle}</p>
+          {event.route && (
+            <p className="text-[11px] text-theme-text-muted mt-1 flex items-center gap-1">
+              <MapPin className="w-3 h-3 shrink-0" /> {event.route}
+            </p>
+          )}
+          {event.lines.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {event.lines.map((line, idx) => (
+                <span
+                  key={`${event.id}-line-${idx}`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/5 text-slate-200 border border-white/10"
+                >
+                  <Package className="w-3 h-3 text-theme-text-muted" />
+                  {line.label}
+                  {line.quantity != null && line.quantity > 0 && (
+                    <span className="font-mono text-emerald-400">
+                      {line.unit === 'L'
+                        ? `${formatLitres(line.quantity)} L`
+                        : `${line.quantity.toLocaleString()} ${line.unit || ''}`}
+                    </span>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+          {event.type === 'fuelling' && event.rate != null && event.rate > 0 && (
+            <p className="text-[10px] text-theme-text-muted mt-1">
+              Rate: {formatCurrency(event.rate)}/L
+              {event.litres ? ` · ${formatLitres(event.litres)} L` : ''}
+            </p>
+          )}
+          {event.notes && (
+            <p className="text-[11px] text-theme-text-muted mt-1 italic line-clamp-2" title={event.notes}>
+              {event.notes}
+            </p>
+          )}
+        </div>
+        {event.amount != null && (
+          <div className="text-right shrink-0">
+            <div
+              className={`font-mono text-sm font-bold ${
+                event.type === 'delivery'
+                  ? 'text-emerald-400'
+                  : event.type === 'fuelling'
+                    ? 'text-[#818CF8]'
+                    : 'text-amber-300'
+              }`}
+            >
+              {formatCurrency(event.amount)}
+            </div>
+            <div className="text-[10px] text-theme-text-muted">
+              {event.type === 'delivery' ? 'delivery value' : event.type === 'fuelling' ? 'fuelling' : 'expense'}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -40,6 +40,8 @@ export interface Delivery {
   /** Optional filling station of the customer this delivery was made to. */
   stationId?: string;
   stationName?: string;
+  /** Optional truck that made this delivery (links the truck lifecycle). */
+  truckRegistration?: string;
   date: number;
   productId?: string;
   productType: string;
@@ -537,6 +539,12 @@ export interface Truck {
   driverName?: string;
   driverPhone?: string;
   driverLicence?: string;
+  /** Shared procurement transporter registry record. */
+  transporterId?: string;
+  /** Shared procurement driver registry record. */
+  driverId?: string;
+  /** Matching procurement truck record used by loading records. */
+  procTruckId?: string;
   insuranceExpiry?: number;
   nextServiceDate?: number;
   odometer?: number;

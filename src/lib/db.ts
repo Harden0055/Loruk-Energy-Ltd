@@ -131,8 +131,8 @@ export function useGenericDbCollection<T>(collectionName: string, sortField: str
 }
 
 export function useDeliveries() {
-  const { data, loading } = useGenericDbCollection<Delivery>('deliveries');
-  return { deliveries: data, loading };
+  const { data, loading, refresh } = useGenericDbCollection<Delivery>('deliveries');
+  return { deliveries: data, loading, refresh };
 }
 
 export function usePayments() {
@@ -166,13 +166,13 @@ export function usePaymentAccounts() {
 }
 
 export function useFleetExpenses() {
-  const { data, loading } = useGenericDbCollection<FleetExpense>('fleetExpenses');
-  return { expenses: data, loading };
+  const { data, loading, refresh } = useGenericDbCollection<FleetExpense>('fleetExpenses');
+  return { expenses: data, loading, refresh };
 }
 
 export function useTrucks() {
-  const { data, loading } = useGenericDbCollection<Truck>('trucks', 'createdAt');
-  return { trucks: data, loading };
+  const { data, loading, refresh } = useGenericDbCollection<Truck>('trucks', 'createdAt');
+  return { trucks: data, loading, refresh };
 }
 
 export function useStationReports() {
