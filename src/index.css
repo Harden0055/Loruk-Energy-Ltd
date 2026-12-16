@@ -1468,3 +1468,249 @@ span.\!text-indigo-400 {
   color: #6366F1 !important;
 }
 
+/* ==========================================================================
+   PROCUREMENT MODULE — ERPNext-inspired workspace with Loruk Energy branding
+   ========================================================================== */
+.proc-shell {
+  --proc-accent: #34D399;
+  --proc-bg: #f3f5fa;
+  --proc-panel: #ffffff;
+  --proc-panel-2: #f8fafc;
+  --proc-border: #e2e8f0;
+  --proc-text: #0f172a;
+  --proc-muted: #64748b;
+  --proc-hover: #f1f5f9;
+  --proc-sidebar: #ffffff;
+  --proc-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  background: var(--proc-bg);
+  color: var(--proc-text);
+}
+html.dark .proc-shell {
+  --proc-bg: #070b14;
+  --proc-panel: #0d1424;
+  --proc-panel-2: #111a2e;
+  --proc-border: rgba(148, 163, 184, 0.16);
+  --proc-text: #e2e8f0;
+  --proc-muted: #94a3b8;
+  --proc-hover: rgba(148, 163, 184, 0.08);
+  --proc-sidebar: #0a1120;
+  --proc-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 18px 40px -24px rgba(0, 0, 0, 0.8);
+}
+.proc-shell input,
+.proc-shell textarea,
+.proc-shell select {
+  color: var(--proc-text) !important;
+}
+.proc-shell input::placeholder,
+.proc-shell textarea::placeholder {
+  color: var(--proc-muted) !important;
+  opacity: 0.75;
+}
+.proc-panel {
+  background: var(--proc-panel);
+  border: 1px solid var(--proc-border);
+  border-radius: 16px;
+  box-shadow: var(--proc-shadow);
+}
+.proc-panel-soft {
+  background: var(--proc-panel-2);
+  border: 1px solid var(--proc-border);
+  border-radius: 14px;
+}
+.proc-sidebar {
+  background: var(--proc-sidebar);
+  border-right: 1px solid var(--proc-border);
+}
+.proc-topbar {
+  background: var(--proc-panel);
+  border-bottom: 1px solid var(--proc-border);
+}
+.proc-border { border-color: var(--proc-border); }
+.proc-text { color: var(--proc-text); }
+.proc-muted { color: var(--proc-muted); }
+.proc-divider { border-color: var(--proc-border); }
+
+.proc-accent { color: var(--proc-accent) !important; }
+.proc-accent-bg { background: var(--proc-accent) !important; }
+.proc-accent-soft {
+  background: color-mix(in srgb, var(--proc-accent) 13%, transparent) !important;
+  color: var(--proc-accent) !important;
+  border: 1px solid color-mix(in srgb, var(--proc-accent) 32%, transparent) !important;
+}
+
+.proc-input {
+  width: 100%;
+  background: var(--proc-panel) !important;
+  border: 1px solid var(--proc-border) !important;
+  border-radius: 10px !important;
+  padding: 0.55rem 0.75rem !important;
+  font-size: 0.875rem !important;
+  line-height: 1.35rem !important;
+  color: var(--proc-text) !important;
+  outline: none !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+}
+.proc-input:focus {
+  border-color: var(--proc-accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--proc-accent) 22%, transparent) !important;
+}
+.proc-input:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.proc-input option {
+  background: var(--proc-panel) !important;
+  color: var(--proc-text) !important;
+}
+.proc-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--proc-muted);
+  margin-bottom: 0.35rem;
+  text-transform: uppercase;
+}
+
+.proc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 10px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1.2rem;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 0.15s ease, background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+  border: 1px solid transparent;
+}
+.proc-btn:active { transform: translateY(1px); }
+.proc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.proc-btn-primary {
+  background: var(--proc-accent) !important;
+  color: #04120c !important;
+  border-color: transparent !important;
+}
+.proc-btn-primary:hover { filter: brightness(1.08); }
+.proc-btn-ghost {
+  background: transparent !important;
+  color: var(--proc-text) !important;
+  border-color: var(--proc-border) !important;
+}
+.proc-btn-ghost:hover { background: var(--proc-hover) !important; }
+.proc-btn-soft {
+  background: color-mix(in srgb, var(--proc-accent) 12%, transparent) !important;
+  color: var(--proc-accent) !important;
+  border-color: color-mix(in srgb, var(--proc-accent) 30%, transparent) !important;
+}
+.proc-btn-soft:hover { background: color-mix(in srgb, var(--proc-accent) 20%, transparent) !important; }
+.proc-btn-danger {
+  background: rgba(244, 63, 94, 0.1) !important;
+  color: #e11d48 !important;
+  border-color: rgba(244, 63, 94, 0.3) !important;
+}
+html.dark .proc-btn-danger { color: #fb7185 !important; }
+.proc-btn-danger:hover { background: rgba(244, 63, 94, 0.18) !important; }
+
+.proc-table-wrap {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--proc-border);
+  background: var(--proc-panel);
+}
+.proc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  background: transparent !important;
+}
+.proc-th {
+  padding: 0.7rem 0.9rem !important;
+  text-align: left;
+  font-size: 0.68rem !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--proc-muted) !important;
+  background: var(--proc-panel-2) !important;
+  border-bottom: 1px solid var(--proc-border) !important;
+  white-space: nowrap;
+  user-select: none;
+}
+.proc-th-sortable { cursor: pointer; }
+.proc-th-sortable:hover { color: var(--proc-text) !important; }
+.proc-td {
+  padding: 0.7rem 0.9rem !important;
+  border-bottom: 1px solid var(--proc-border) !important;
+  color: var(--proc-text) !important;
+  vertical-align: middle;
+}
+.proc-tr:last-child .proc-td { border-bottom: none !important; }
+.proc-tr:hover .proc-td { background: var(--proc-hover) !important; }
+.proc-tr-clickable { cursor: pointer; }
+
+.proc-nav-group-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--proc-muted);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+.proc-nav-group-btn:hover { color: var(--proc-text); }
+.proc-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.52rem 0.7rem;
+  border-radius: 9px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--proc-muted);
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.proc-nav-item:hover {
+  background: var(--proc-hover);
+  color: var(--proc-text);
+}
+.proc-nav-item-active {
+  background: color-mix(in srgb, var(--proc-accent) 13%, transparent) !important;
+  color: var(--proc-accent) !important;
+  border-color: color-mix(in srgb, var(--proc-accent) 28%, transparent) !important;
+  font-weight: 700;
+}
+.proc-kpi-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+.proc-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.proc-scroll::-webkit-scrollbar-thumb { background: var(--proc-border); border-radius: 999px; }
+.proc-scroll::-webkit-scrollbar-track { background: transparent; }
+
+@media print {
+  .proc-sidebar, .proc-topbar, .proc-breadcrumbs, .proc-no-print { display: none !important; }
+  .proc-shell { background: #ffffff !important; color: #000000 !important; }
+  .proc-panel { box-shadow: none !important; border-color: #cbd5e1 !important; background: #ffffff !important; }
+}
+

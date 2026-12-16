@@ -131,6 +131,18 @@ export default function Sidebar({
         { id: 'dash-activity', label: 'Recent Activity Feed', icon: History, page: 'dashboard' },
       ]
     },
+    {
+      id: 'procurement',
+      label: 'Procurement',
+      icon: ShoppingCart,
+      subPages: [
+        { id: 'proc-overview', label: 'Procurement Dashboard', icon: LayoutGrid, page: 'procurement' },
+        { id: 'proc-orders', label: 'Purchase Orders', icon: ClipboardList, page: 'procurement' },
+        { id: 'proc-invoices', label: 'Supplier Invoices', icon: Receipt, page: 'procurement' },
+        { id: 'proc-loading', label: 'Loading & Dispatch', icon: Truck, page: 'procurement' },
+        { id: 'proc-reports', label: 'Procurement Reports', icon: BarChart3, page: 'procurement' },
+      ]
+    },
     { 
       id: 'deliveries', 
       label: 'Fuel Deliveries', 

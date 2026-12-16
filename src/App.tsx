@@ -45,8 +45,9 @@ import FuelSetup from './pages/fuelsuite/FuelSetup';
 import FuelProducts from './pages/fuelsuite/FuelProducts';
 import FuelProfit from './pages/fuelsuite/FuelProfit';
 import { FuelStationProvider } from './pages/fuelsuite/fuelStationContext';
+import ProcurementModule from './components/procurement/ProcurementModule';
 
-type Page = 'dashboard' | 'operations' | 'deliveries' | 'payments' | 'ledger' | 'fleet' | 'trucks' | 'customers' | 'customerStations' | 'reports' | 'customerDashboard' | 'truckDashboard' | 'stationDashboard' | 'customerStationDashboard' | 'settings' | 'stations' | 'products' | 'assistant' | 'invoices' | 'deliveryNotes'
+type Page = 'dashboard' | 'operations' | 'deliveries' | 'payments' | 'ledger' | 'fleet' | 'trucks' | 'customers' | 'customerStations' | 'reports' | 'customerDashboard' | 'truckDashboard' | 'stationDashboard' | 'customerStationDashboard' | 'settings' | 'stations' | 'products' | 'assistant' | 'invoices' | 'deliveryNotes' | 'procurement'
   | 'fuelHome' | 'fuelDaily' | 'fuelSales' | 'fuelPurchases' | 'fuelExpenses' | 'fuelDebts' | 'fuelPaidDebts' | 'fuelPayments' | 'fuelSetup' | 'fuelProducts' | 'fuelProfit';
 
 function AuthenticatedApp() {
@@ -186,6 +187,10 @@ function AuthenticatedApp() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  if (currentPage === 'procurement') {
+    return <ProcurementModule onExit={() => navigateTo('dashboard')} />;
+  }
 
   return (
     <div className="flex h-screen bg-[#000000] text-theme-text font-sans overflow-hidden transition-colors relative">

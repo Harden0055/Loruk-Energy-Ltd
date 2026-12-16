@@ -79,7 +79,7 @@ export function useCustomers() {
   return { customers, loading };
 }
 
-function useGenericDbCollection<T>(collectionName: string, sortField: string = 'date') {
+export function useGenericDbCollection<T>(collectionName: string, sortField: string = 'date') {
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
   const [quotaExceeded, setQuotaExceeded] = useState(isQuotaExceeded());
@@ -255,7 +255,7 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function executeDbMutation(
+export async function executeDbMutation(
   collectionName: string,
   firebaseOp: () => Promise<any>,
   localOp?: () => any,

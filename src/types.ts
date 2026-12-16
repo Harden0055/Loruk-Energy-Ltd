@@ -544,5 +544,278 @@ export interface Truck {
   notes?: string;
 }
 
+// ---------------- PROCUREMENT MODULE ----------------
+
+export type ProcurementStatus =
+  | 'Draft'
+  | 'Pending Approval'
+  | 'Approved'
+  | 'Submitted'
+  | 'Partially Received'
+  | 'Completed'
+  | 'Partially Paid'
+  | 'Paid'
+  | 'Cancelled'
+  | 'Loading'
+  | 'Dispatched'
+  | 'Delivered'
+  | 'Cleared'
+  | 'Active'
+  | 'Inactive'
+  | 'Maintenance';
+
+export interface ProcHistoryEntry {
+  at: number;
+  by: string;
+  action: string;
+  note?: string;
+}
+
+export interface ProcSettings {
+  id?: string;
+  companyName: string;
+  currency: string;
+  poPrefix: string;
+  receiptPrefix: string;
+  invoicePrefix: string;
+  loadingPrefix: string;
+  paymentPrefix: string;
+  reconPrefix: string;
+  approvalThreshold: number;
+  defaultTaxRate: number;
+  defaultPaymentTerms: number;
+  bankAccounts: string[];
+  units: string[];
+  brandAccent: string;
+  logoUrl?: string;
+  footerNote?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ProcVendor {
+  id?: string;
+  code: string;
+  name: string;
+  category: string;
+  contactPerson?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  kraPin?: string;
+  paymentTerms: number;
+  creditLimit: number;
+  openingBalance: number;
+  status: 'Active' | 'Inactive';
+  notes?: string;
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcTransporter {
+  id?: string;
+  code: string;
+  name: string;
+  contactPerson?: string;
+  phone?: string;
+  email?: string;
+  status: 'Active' | 'Inactive';
+  notes?: string;
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcTruck {
+  id?: string;
+  registration: string;
+  transporterId?: string;
+  truckType?: string;
+  capacityLitres?: number;
+  driverId?: string;
+  status: 'Active' | 'Maintenance' | 'Inactive';
+  notes?: string;
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcDriver {
+  id?: string;
+  name: string;
+  phone?: string;
+  licenseNumber?: string;
+  licenseExpiry?: string;
+  transporterId?: string;
+  status: 'Active' | 'Inactive';
+  notes?: string;
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcLineItem {
+  id: string;
+  productId?: string;
+  productName: string;
+  description?: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  taxRate?: number;
+  purchaseOrderItemId?: string;
+  orderedQuantity?: number;
+  receivedQuantity?: number;
+  invoicedQuantity?: number;
+  deliveredQuantity?: number;
+  remarks?: string;
+}
+
+export interface ProcTotals {
+  subtotal: number;
+  taxAmount: number;
+  total: number;
+}
+
+export interface ProcPurchaseOrder {
+  id?: string;
+  number: string;
+  vendorId: string;
+  orderDate: string;
+  expectedDate?: string;
+  reference?: string;
+  deliveryLocation?: string;
+  status: ProcurementStatus;
+  items: ProcLineItem[];
+  subtotal: number;
+  taxRate: number;
+  taxAmount: number;
+  total: number;
+  notes?: string;
+  approvedBy?: string;
+  approvedAt?: number;
+  submittedAt?: number;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcPurchaseReceipt {
+  id?: string;
+  number: string;
+  vendorId: string;
+  purchaseOrderId?: string;
+  receiptDate: string;
+  receivedBy?: string;
+  location?: string;
+  status: ProcurementStatus;
+  items: ProcLineItem[];
+  notes?: string;
+  submittedAt?: number;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcPurchaseInvoice {
+  id?: string;
+  number: string;
+  vendorId: string;
+  purchaseOrderId?: string;
+  receiptId?: string;
+  supplierInvoiceNumber?: string;
+  invoiceDate: string;
+  dueDate?: string;
+  status: ProcurementStatus;
+  items: ProcLineItem[];
+  subtotal: number;
+  taxRate?: number;
+  taxAmount: number;
+  total: number;
+  paidAmount: number;
+  notes?: string;
+  approvedBy?: string;
+  approvedAt?: number;
+  submittedAt?: number;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcLoadingRecord {
+  id?: string;
+  number: string;
+  date: string;
+  vendorId?: string;
+  transporterId?: string;
+  truckId?: string;
+  driverId?: string;
+  purchaseOrderId?: string;
+  purchaseReceiptId?: string;
+  purchaseInvoiceId?: string;
+  origin?: string;
+  destination?: string;
+  sealNumber?: string;
+  status: ProcurementStatus;
+  items: ProcLineItem[];
+  dispatchDate?: string;
+  deliveryDate?: string;
+  notes?: string;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcPaymentAllocation {
+  invoiceId: string;
+  invoiceNumber?: string;
+  amount: number;
+}
+
+export interface ProcVendorPayment {
+  id?: string;
+  number: string;
+  vendorId: string;
+  paymentDate: string;
+  amount: number;
+  method: 'Bank Transfer' | 'Cheque' | 'Cash' | 'Mobile Money';
+  reference?: string;
+  bankAccount?: string;
+  invoiceId?: string;
+  notes?: string;
+  status: ProcurementStatus;
+  allocations: ProcPaymentAllocation[];
+  submittedAt?: number;
+  clearedAt?: number;
+  clearedInReconId?: string;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
+export interface ProcBankReconciliation {
+  id?: string;
+  number: string;
+  bankAccount: string;
+  statementDate: string;
+  openingBalance: number;
+  statementBalance: number;
+  bookBalance: number;
+  clearedPaymentIds: string[];
+  difference: number;
+  status: ProcurementStatus;
+  notes?: string;
+  history: ProcHistoryEntry[];
+  createdAt: number;
+  updatedAt?: number;
+  createdBy?: string;
+}
+
 
 
